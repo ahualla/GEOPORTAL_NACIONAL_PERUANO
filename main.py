@@ -70,12 +70,13 @@ except Exception as e:
 
 
 # --- MODELOS DE DATOS (Mapeo estricto y flexible frontend/backend) ---
-INDICES_SOPORTADOS = ["NDVI", "EVI", "SAVI", "GCI", "MSAVI", "ARVI", "NDRE", "NDWI", "MNDWI", "NDMI", "LSWI", "NDSI", "BAI", "BSI", "NBR", "CRI"]
+INDICES_SOPORTADOS = ["NDVI", "EVI", "SAVI", "GCI", "MSAVI", "ARVI", "NDRE", "NDWI", "MNDWI", "NDMI", "LSWI", "NDSI", "BAI", "BSI", "NBR", "CRI", "VV", "VH", "VV_VH_RATIO", "RVI"]
 
 class ConsultaMapa(BaseModel):
     indice: str
     anio: Any = Field(..., alias="año")  # Mapea dinámicamente "año" desde JS a la variable local "anio"
     geometria: Dict[str, Any]
+    satelite: str = "auto"
 
     @field_validator('anio', mode='before')
     @classmethod
@@ -110,110 +111,110 @@ class DatosReportePDF(BaseModel):
 
 
 # --- PROCESADORES SATELITALES ---
-def obtener_imagen_por_año(año, region_ee):
-    """Compone una imagen anual con reflectancia escalada y máscara de nubes."""
+
+def obtener_imagen_por_año(año, region_ee, satelite="auto"):
+    """Composición anual por misión con metadatos de resolución."""
     if not GEE_CONECTADO:
-        raise RuntimeError("Google Earth Engine no está autenticado en el backend. Revisa GEE_JSON y los permisos del proyecto ee-tesistambopata1.")
-
-    start_date = f"{año}-01-01"
-    end_date = f"{año + 1}-01-01"
-
-    def mask_landsat(image):
-        qa = image.select("QA_PIXEL")
-        mask = (qa.bitwiseAnd(1 << 0).eq(0)
-                .And(qa.bitwiseAnd(1 << 1).eq(0))
-                .And(qa.bitwiseAnd(1 << 2).eq(0))
-                .And(qa.bitwiseAnd(1 << 3).eq(0))
-                .And(qa.bitwiseAnd(1 << 4).eq(0))
-                .And(qa.bitwiseAnd(1 << 5).eq(0)))
-        return image.updateMask(mask)
-
-    if año >= 2015:
-        coleccion = (ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
-                     .filterDate(start_date, end_date)
-                     .filterBounds(region_ee)
-                     .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 60)))
-        cantidad = coleccion.size().getInfo()
-        if cantidad == 0:
-            raise RuntimeError(f"No hay escenas Sentinel-2 SR disponibles para {año} en el área seleccionada.")
-        def preparar_sentinel(image):
-            scl = image.select("SCL")
-            mask = (scl.neq(3).And(scl.neq(8)).And(scl.neq(9))
-                    .And(scl.neq(10)).And(scl.neq(11)).And(scl.neq(0)).And(scl.neq(1)))
-            return image.updateMask(mask)
-        comp = coleccion.map(preparar_sentinel).median()
-        return (comp.select(["B2", "B3", "B4", "B5", "B8", "B11"],
-                            ["BLUE", "GREEN", "RED", "RED_EDGE", "NIR", "SWIR"])
-                .multiply(0.0001).set("scene_count", cantidad))
-
-    if año >= 2013:
-        coleccion = (ee.ImageCollection("LANDSAT/LC08/C02/T1_L2")
-                     .filterDate(start_date, end_date)
-                     .filterBounds(region_ee)
-                     .filter(ee.Filter.lt("CLOUD_COVER", 60)))
-        cantidad = coleccion.size().getInfo()
-        if cantidad == 0:
-            raise RuntimeError(f"No hay escenas Landsat 8 disponibles para {año} en el área seleccionada.")
-        comp = coleccion.map(mask_landsat).median()
-        reflectancia = (comp.select(["SR_B2", "SR_B3", "SR_B4", "SR_B5", "SR_B6"],
-                                     ["BLUE", "GREEN", "RED", "NIR", "SWIR"])
-                        .multiply(0.0000275).add(-0.2))
-        return reflectancia.addBands(ee.Image.constant(0).rename("RED_EDGE")).set("scene_count", cantidad)
-
-    coleccion = (ee.ImageCollection("LANDSAT/LT05/C02/T1_L2")
-                 .filterDate(start_date, end_date)
-                 .filterBounds(region_ee)
-                 .filter(ee.Filter.lt("CLOUD_COVER", 60)))
-    cantidad = coleccion.size().getInfo()
-    if cantidad == 0:
-        raise RuntimeError(f"No hay escenas Landsat 5 disponibles para {año} en el área seleccionada.")
-    comp = coleccion.map(mask_landsat).median()
-    reflectancia = (comp.select(["SR_B1", "SR_B2", "SR_B3", "SR_B4", "SR_B5"],
-                                 ["BLUE", "GREEN", "RED", "NIR", "SWIR"])
-                    .multiply(0.0000275).add(-0.2))
-    return reflectancia.addBands(ee.Image.constant(0).rename("RED_EDGE")).set("scene_count", cantidad)
+        raise RuntimeError("Google Earth Engine no está autenticado.")
+    sensor=(satelite or "auto").strip().lower()
+    if sensor=="auto":
+        sensor="landsat 5" if año<=1998 else ("landsat 7" if año<=2012 else ("landsat 8" if año<=2020 else "landsat 9"))
+    start,end=f"{año}-01-01",f"{año+1}-01-01"
+    def mask_landsat(img):
+        qa=img.select("QA_PIXEL")
+        mask=qa.bitwiseAnd(1<<0).eq(0).And(qa.bitwiseAnd(1<<1).eq(0)).And(qa.bitwiseAnd(1<<2).eq(0)).And(qa.bitwiseAnd(1<<3).eq(0)).And(qa.bitwiseAnd(1<<4).eq(0)).And(qa.bitwiseAnd(1<<5).eq(0))
+        return img.updateMask(mask)
+    if sensor in ["landsat 5","landsat 7","landsat 8","landsat 9"]:
+        cfg={
+            "landsat 5":("LANDSAT/LT05/C02/T1_L2",["SR_B1","SR_B2","SR_B3","SR_B4","SR_B5","ST_B6"],["BLUE","GREEN","RED","NIR","SWIR","THERMAL"]),
+            "landsat 7":("LANDSAT/LE07/C02/T1_L2",["SR_B1","SR_B2","SR_B3","SR_B4","SR_B5","ST_B6"],["BLUE","GREEN","RED","NIR","SWIR","THERMAL"]),
+            "landsat 8":("LANDSAT/LC08/C02/T1_L2",["SR_B2","SR_B3","SR_B4","SR_B5","SR_B6","ST_B10"],["BLUE","GREEN","RED","NIR","SWIR","THERMAL"]),
+            "landsat 9":("LANDSAT/LC09/C02/T1_L2",["SR_B2","SR_B3","SR_B4","SR_B5","SR_B6","ST_B10"],["BLUE","GREEN","RED","NIR","SWIR","THERMAL"])
+        }
+        dataset,bands,names=cfg[sensor]
+        col=ee.ImageCollection(dataset).filterDate(start,end).filterBounds(region_ee).filter(ee.Filter.lt("CLOUD_COVER",80))
+        count=col.size().getInfo()
+        if not count: raise RuntimeError(f"Sin escenas {satelite} para {año} en el área.")
+        comp=col.map(mask_landsat).median()
+        sr=comp.select(bands[:5],names[:5]).multiply(0.0000275).add(-0.2)
+        thermal=comp.select(bands[5]).multiply(0.00341802).add(149.0).subtract(273.15).rename("THERMAL")
+        return sr.addBands(thermal).addBands(ee.Image.constant(0).rename("RED_EDGE")).set({"scene_count":count,"sensor":satelite,"scale_m":30})
+    if sensor=="sentinel 2":
+        col=ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED").filterDate(start,end).filterBounds(region_ee).filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE",80))
+        count=col.size().getInfo()
+        if not count: raise RuntimeError(f"Sin escenas Sentinel-2 para {año}.")
+        def prep(img):
+            scl=img.select("SCL")
+            mask=scl.neq(3).And(scl.neq(8)).And(scl.neq(9)).And(scl.neq(10)).And(scl.neq(11)).And(scl.neq(0)).And(scl.neq(1))
+            return img.updateMask(mask)
+        comp=col.map(prep).median()
+        return comp.select(["B2","B3","B4","B5","B8","B11"],["BLUE","GREEN","RED","RED_EDGE","NIR","SWIR"]).multiply(0.0001).addBands(ee.Image.constant(0).rename("THERMAL")).set({"scene_count":count,"sensor":satelite,"scale_m":20})
+    if sensor=="sentinel 1":
+        col=ee.ImageCollection("COPERNICUS/S1_GRD").filterDate(start,end).filterBounds(region_ee).filter(ee.Filter.eq("instrumentMode","IW")).filter(ee.Filter.listContains("transmitterReceiverPolarisation","VV")).filter(ee.Filter.listContains("transmitterReceiverPolarisation","VH"))
+        count=col.size().getInfo()
+        if not count: raise RuntimeError(f"Sin escenas Sentinel-1 VV/VH para {año}; disponibilidad desde octubre de 2014.")
+        comp=col.select(["VV","VH"]).median()
+        vv=ee.Image.constant(10).pow(comp.select("VV").divide(10)).rename("VV")
+        vh=ee.Image.constant(10).pow(comp.select("VH").divide(10)).rename("VH")
+        return vv.addBands(vh).set({"scene_count":count,"sensor":satelite,"scale_m":10})
+    if sensor=="sentinel 3":
+        col=ee.ImageCollection("COPERNICUS/S3/OLCI").filterDate(start,end).filterBounds(region_ee)
+        count=col.size().getInfo()
+        if not count: raise RuntimeError(f"Sin escenas Sentinel-3 OLCI para {año}.")
+        comp=col.median()
+        bands=["Oa04_radiance","Oa06_radiance","Oa08_radiance","Oa11_radiance","Oa17_radiance"]
+        factors=ee.Image([0.0115198,0.0123538,0.00876539,0.0088974,0.00876539])
+        scaled=comp.select(bands).multiply(factors)
+        return scaled.rename(["BLUE","GREEN","RED","RED_EDGE","NIR"]).addBands(ee.Image.constant(0).rename("SWIR")).addBands(ee.Image.constant(0).rename("THERMAL")).set({"scene_count":count,"sensor":satelite,"scale_m":300,"radiance_product":True})
+    raise RuntimeError(f"Sensor no reconocido: {satelite}")
 
 
 def calcular_todos_los_indices(image, indice_nombre, año):
-    blue = image.select('BLUE')
-    green = image.select('GREEN')
-    red = image.select('RED')
-    red_edge = image.select('RED_EDGE')
-    nir = image.select('NIR')
-    swir = image.select('SWIR')
-    ind = indice_nombre.upper()
-
-    if ind == "NDRE" and año < 2015:
-        red_edge_approx = red.add(nir).multiply(0.5)
-        return nir.subtract(red_edge_approx).divide(nir.add(red_edge_approx)).rename('NDRE')
-
-    if ind == "NDVI": return image.normalizedDifference(['NIR', 'RED']).rename('NDVI')
-    elif ind == "EVI": return image.expression('2.5 * ((NIR - RED) / (NIR + 6 * RED - 7.5 * BLUE + 1))', {'NIR': nir, 'RED': red, 'BLUE': blue}).rename('EVI')
-    elif ind == "SAVI": return image.expression('((NIR - RED) / (NIR + RED + 0.5)) * 1.5', {'NIR': nir, 'RED': red}).rename('SAVI')
-    elif ind == "GCI": return image.expression('(NIR / GREEN) - 1', {'NIR': nir, 'GREEN': green}).rename('GCI')
-    elif ind == "MSAVI": return image.expression('(2 * NIR + 1 - ((2 * NIR + 1)**2 - 8 * (NIR - RED))**0.5) / 2', {'NIR': nir, 'RED': red}).rename('MSAVI')
-    elif ind == "ARVI": return image.expression('(NIR - (RED - (BLUE - RED))) / (NIR + (RED - (BLUE - RED)))', {'NIR': nir, 'RED': red, 'BLUE': blue}).rename('ARVI')
-    elif ind == "NDRE": return image.normalizedDifference(['NIR', 'RED_EDGE']).rename('NDRE')
-    elif ind == "NDWI": return image.normalizedDifference(['GREEN', 'NIR']).rename('NDWI')
-    elif ind == "MNDWI": return image.normalizedDifference(['GREEN', 'SWIR']).rename('MNDWI')
-    elif ind in ["NDMI", "LSWI"]: return image.normalizedDifference(['NIR', 'SWIR']).rename(ind)
-    elif ind == "NDSI": return image.normalizedDifference(['GREEN', 'SWIR']).rename('NDSI')
-    elif ind == "BAI":
-        distancia = red.subtract(0.1).pow(2).add(nir.subtract(0.06).pow(2))
-        return ee.Image.constant(1).divide(distancia).rename("BAI")
-    elif ind == "BSI": return image.expression('((SWIR + RED) - (NIR + BLUE)) / ((SWIR + RED) + (NIR + BLUE))', {'SWIR': swir, 'RED': red, 'NIR': nir, 'BLUE': blue}).rename('BSI')
-    elif ind == "NBR": return image.normalizedDifference(['NIR', 'SWIR']).rename('NBR')
-    elif ind == "CRI": return image.expression('(SWIR / GREEN) - 1', {'SWIR': swir, 'GREEN': green}).rename('CRI')
-    
-    return image.normalizedDifference(['NIR', 'RED']).rename('NDVI')
-
+    ind=indice_nombre.upper()
+    sensor=str(image.get("sensor").getInfo() or "").lower()
+    if sensor=="sentinel 1":
+        vv=image.select("VV"); vh=image.select("VH")
+        if ind=="VV": return vv.log10().multiply(10).rename("VV")
+        if ind=="VH": return vh.log10().multiply(10).rename("VH")
+        if ind=="VV_VH_RATIO": return vv.divide(vh.max(1e-6)).rename(ind)
+        if ind=="RVI": return vh.multiply(4).divide(vv.add(vh).max(1e-6)).rename(ind)
+        raise ValueError("Sentinel-1 es radar: usa VV, VH, VV_VH_RATIO o RVI; NDVI no es aplicable.")
+    blue=image.select("BLUE"); green=image.select("GREEN"); red=image.select("RED")
+    nir=image.select("NIR"); swir=image.select("SWIR"); red_edge=image.select("RED_EDGE")
+    if ind in ["VV","VH","VV_VH_RATIO","RVI"]: raise ValueError("Índice radar no compatible con sensor óptico.")
+    if ind=="NDRE":
+        if sensor in ["landsat 5","landsat 7","landsat 8","landsat 9"]: raise ValueError("NDRE requiere banda red-edge; selecciona Sentinel-2 o Sentinel-3.")
+        return nir.subtract(red_edge).divide(nir.add(red_edge).max(1e-6)).rename(ind)
+    if ind=="NDVI": return nir.subtract(red).divide(nir.add(red).max(1e-6)).rename(ind)
+    if ind=="EVI": return image.expression("2.5*((NIR-RED)/(NIR+6*RED-7.5*BLUE+1))",{"NIR":nir,"RED":red,"BLUE":blue}).rename(ind)
+    if ind=="SAVI": return nir.subtract(red).multiply(1.5).divide(nir.add(red).add(0.5).max(1e-6)).rename(ind)
+    if ind=="GCI": return nir.divide(green.max(1e-6)).subtract(1).rename(ind)
+    if ind=="MSAVI": return image.expression("(2*NIR+1-sqrt((2*NIR+1)**2-8*(NIR-RED)))/2",{"NIR":nir,"RED":red}).rename(ind)
+    if ind=="ARVI": return image.expression("(NIR-(2*RED-BLUE))/(NIR+(2*RED-BLUE))",{"NIR":nir,"RED":red,"BLUE":blue}).rename(ind)
+    if ind=="NDWI": return green.subtract(nir).divide(green.add(nir).max(1e-6)).rename(ind)
+    if ind in ["MNDWI","NDSI"]: return green.subtract(swir).divide(green.add(swir).max(1e-6)).rename(ind)
+    if ind in ["NDMI","LSWI","NBR"]: return nir.subtract(swir).divide(nir.add(swir).max(1e-6)).rename(ind)
+    if ind=="BSI": return swir.add(red).subtract(nir.add(blue)).divide(swir.add(red).add(nir).add(blue).max(1e-6)).rename(ind)
+    if ind=="BAI":
+        d=red.subtract(0.1).pow(2).add(nir.subtract(0.06).pow(2))
+        return ee.Image.constant(1).divide(d.max(1e-6)).rename(ind)
+    if ind=="CRI": return swir.divide(green.max(1e-6)).subtract(1).rename(ind)
+    raise ValueError(f"Índice no implementado: {ind}")
 
 def obtener_paleta_y_rangos(indice_nombre):
     ind = indice_nombre.upper()
-    if ind in ["NDVI", "EVI", "SAVI", "GCI", "MSAVI", "ARVI", "NDRE"]:
+    if ind in ["NDVI", "EVI", "SAVI", "MSAVI", "ARVI", "NDRE"]:
         return ['#4a3319', '#8c6239', '#c69c6d', '#e6d594', '#b3e09b', '#78c679', "#25b904", '#238443', "#008A2A"], -0.05, 0.85
     elif ind in ["NDWI", "MNDWI", "NDMI", "LSWI"]:
         return ['#fcfaf2', '#d0f4de', '#a8ded9', '#43a2ca', '#0868ac', '#012a4a'], -0.15, 0.70
+    elif ind == "GCI":
+        return ["#440154","#3b528b","#21918c","#5ec962","#fde725"], 0, 5
+    elif ind in ["VV","VH"]:
+        return ["#0b1d51","#1d4ed8","#38bdf8","#f8fafc","#f97316"], -30, 0
+    elif ind == "VV_VH_RATIO":
+        return ["#440154","#3b528b","#21918c","#5ec962","#fde725"], 0, 20
+    elif ind == "RVI":
+        return ["#8c2d04","#fdae6b","#ffffcc","#a1d99b","#006837"], 0, 1
     elif ind == "NDSI":
         return ['#ffffff', '#e0f7fa', '#80deea', '#00b4d8', '#003049'], 0.15, 0.90
     elif ind == "BAI":
@@ -235,7 +236,7 @@ def health():
 def procesar_mapa_zona(datos: ConsultaMapa):
     try:
         region_ee = ee.Geometry(datos.geometria)
-        imagen_base = obtener_imagen_por_año(datos.anio, region_ee)
+        imagen_base = obtener_imagen_por_año(datos.anio, region_ee, datos.satelite)
         resultado_indice = calcular_todos_los_indices(imagen_base, datos.indice, datos.anio)
         resultado_recortado = resultado_indice.clip(region_ee)
         
@@ -249,7 +250,7 @@ def procesar_mapa_zona(datos: ConsultaMapa):
                 .combine(ee.Reducer.percentile([25, 50, 75]), sharedInputs=True)
                 .combine(ee.Reducer.count(), sharedInputs=True)),
             geometry=region_ee,
-            scale=20 if datos.anio >= 2015 else 30,
+            scale=int(imagen_base.get('scale_m').getInfo() or 30),
             maxPixels=1e9,
             bestEffort=True
         ).getInfo()
@@ -305,7 +306,7 @@ def descargar_tiff_zona(datos: ConsultaMapa):
         resultado_indice = calcular_todos_los_indices(imagen_base, datos.indice, datos.anio)
         resultado_recortado = resultado_indice.clip(region_ee)
         
-        scale = 20 if datos.anio >= 2015 else 30
+        scale = int(imagen_base.get('scale_m').getInfo() or 30)
         url_descarga = resultado_recortado.getDownloadURL({
             'scale': scale,
             'crs': 'EPSG:4326',
@@ -326,15 +327,15 @@ def comparar_indice_zona(datos: ConsultaMapa):
         geo = dict(datos.geometria)
         geo.pop("_anio_final", None)
         region = ee.Geometry(geo)
-        img_ini = calcular_todos_los_indices(obtener_imagen_por_año(anio_inicial, region), datos.indice, anio_inicial)
-        img_fin = calcular_todos_los_indices(obtener_imagen_por_año(anio_final, region), datos.indice, anio_final)
+        img_ini = calcular_todos_los_indices(obtener_imagen_por_año(anio_inicial, region, datos.satelite), datos.indice, anio_inicial)
+        img_fin = calcular_todos_los_indices(obtener_imagen_por_año(anio_final, region, datos.satelite), datos.indice, anio_final)
         cambio = img_fin.subtract(img_ini).rename("cambio").clip(region)
         if datos.indice in ["NDVI", "EVI", "SAVI", "MSAVI", "ARVI", "NDRE", "GCI"]:
             t1, t2, t3, t4 = -0.20, -0.05, 0.05, 0.20
         else:
             q = cambio.reduceRegion(
                 reducer=ee.Reducer.percentile([10, 25, 75, 90]),
-                geometry=region, scale=20 if anio_final >= 2015 else 30,
+                geometry=region, scale=int(img_fin.get('scale_m').getInfo() or 30),
                 maxPixels=1e9, bestEffort=True
             ).getInfo() or {}
             vals = [q.get("cambio_p10"), q.get("cambio_p25"), q.get("cambio_p75"), q.get("cambio_p90")]
@@ -384,11 +385,11 @@ def serie_temporal_zona(datos: ConsultaMapa):
             years.append(anio_fin)
         serie = []
         for year in years:
-            base = obtener_imagen_por_año(year, region)
+            base = obtener_imagen_por_año(year, region, datos.satelite)
             idx = calcular_todos_los_indices(base, datos.indice, year).rename("indice").clip(region)
             st = idx.reduceRegion(
                 reducer=ee.Reducer.mean(), geometry=region,
-                scale=20 if year >= 2015 else 30, maxPixels=1e9, bestEffort=True
+                scale=int(base.get('scale_m').getInfo() or 30), maxPixels=1e9, bestEffort=True
             ).getInfo() or {}
             value = st.get("indice")
             if value is not None:
@@ -500,8 +501,8 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                 story.append(Spacer(1, 8))
             if len(years_for_maps) == 2:
                 ini, fin = years_for_maps
-                idx_ini = calcular_todos_los_indices(obtener_imagen_por_año(ini, region), datos.indice, ini)
-                idx_fin = calcular_todos_los_indices(obtener_imagen_por_año(fin, region), datos.indice, fin)
+                idx_ini = calcular_todos_los_indices(obtener_imagen_por_año(ini, region, datos.satelite), datos.indice, ini)
+                idx_fin = calcular_todos_los_indices(obtener_imagen_por_año(fin, region, datos.satelite), datos.indice, fin)
                 delta = idx_fin.subtract(idx_ini).rename("cambio").clip(region)
                 change_url = delta.getThumbURL({"region": region, "dimensions": 1400, "format": "png", "min": -0.3, "max": 0.3, "palette": ["#b91c1c", "#f8fafc", "#15803d"]})
                 change_response = requests.get(change_url, timeout=90)
