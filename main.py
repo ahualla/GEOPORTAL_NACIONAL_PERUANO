@@ -8,12 +8,14 @@ import ee
 import os
 import json
 import io
+import base64
+import html
 import requests
 
 # --- VERIFICACIÓN Y CARGA DE REPORTLAB ---
 try:
     from reportlab.lib.pagesizes import letter
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether, Image as ReportImage
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib import colors
     REPORTLAB_DISPONIBLE = True
@@ -96,10 +98,15 @@ class DatosReportePDF(BaseModel):
     indice: str
     anio: Any = Field(..., alias="año")
     geometria: Dict[str, Any]
-    departamento: str
-    provincia: str
-    distrito: str
-    satelite: str
+    departamento: str = "No especificado"
+    provincia: str = "No especificada"
+    distrito: str = "No especificado"
+    satelite: str = "Según año de adquisición"
+    anio_final: int | None = None
+    resultados: Dict[str, Any] = Field(default_factory=dict)
+    serie_temporal: list[Dict[str, Any]] = Field(default_factory=list)
+    clasificacion: Dict[str, Any] = Field(default_factory=dict)
+    graficos: Dict[str, str] = Field(default_factory=dict)
 
 
 # --- PROCESADORES SATELITALES ---
@@ -310,51 +317,176 @@ def descargar_tiff_zona(datos: ConsultaMapa):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.post("/comparar-indice-zona")
+def comparar_indice_zona(datos: ConsultaMapa):
+    """Genera un mapa de cambio entre dos años y su clasificación temática."""
+    try:
+        anio_inicial = int(datos.anio)
+        anio_final = int(datos.geometria.get("_anio_final", anio_inicial))
+        geo = dict(datos.geometria)
+        geo.pop("_anio_final", None)
+        region = ee.Geometry(geo)
+        img_ini = calcular_todos_los_indices(obtener_imagen_por_año(anio_inicial, region), datos.indice, anio_inicial)
+        img_fin = calcular_todos_los_indices(obtener_imagen_por_año(anio_final, region), datos.indice, anio_final)
+        cambio = img_fin.subtract(img_ini).rename("cambio").clip(region)
+        if datos.indice in ["NDVI", "EVI", "SAVI", "MSAVI", "ARVI", "NDRE", "GCI"]:
+            t1, t2, t3, t4 = -0.20, -0.05, 0.05, 0.20
+        else:
+            q = cambio.reduceRegion(
+                reducer=ee.Reducer.percentile([10, 25, 75, 90]),
+                geometry=region, scale=20 if anio_final >= 2015 else 30,
+                maxPixels=1e9, bestEffort=True
+            ).getInfo() or {}
+            vals = [q.get("cambio_p10"), q.get("cambio_p25"), q.get("cambio_p75"), q.get("cambio_p90")]
+            vals = [float(v) if v is not None else 0.0 for v in vals]
+            t1, t2, t3, t4 = vals
+        clases = (ee.Image.constant(3).rename("clase")
+            .where(cambio.lt(t1), 1)
+            .where(cambio.gte(t1).And(cambio.lt(t2)), 2)
+            .where(cambio.gte(t3).And(cambio.lt(t4)), 4)
+            .where(cambio.gte(t4), 5).clip(region))
+        paleta = ["#b91c1c", "#f97316", "#fde68a", "#84cc16", "#15803d"]
+        vis = {"min": 1, "max": 5, "palette": paleta}
+        tile = clases.getMapId(vis)["tile_fetcher"].url_format
+        hist = clases.reduceRegion(
+            reducer=ee.Reducer.frequencyHistogram(), geometry=region,
+            scale=20 if anio_final >= 2015 else 30, maxPixels=1e9, bestEffort=True
+        ).getInfo() or {}
+        frecuencias = hist.get("clase", {})
+        total = sum(float(v) for v in frecuencias.values()) or 1
+        porcentajes = {str(k): round(float(v) * 100 / total, 2) for k, v in frecuencias.items()}
+        return {
+            "status": "success", "anio_inicial": anio_inicial, "anio_final": anio_final,
+            "change_tile_url": cambio.getMapId({"min": -0.3, "max": 0.3, "palette": ["#b91c1c", "#f8fafc", "#15803d"]})["tile_fetcher"].url_format,
+            "classification_tile_url": tile, "class_percentages": porcentajes,
+            "thresholds": [t1, t2, t3, t4],
+            "class_labels": ["Disminución fuerte", "Disminución moderada", "Sin cambio", "Aumento moderado", "Aumento fuerte"]
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/serie-temporal-zona")
+def serie_temporal_zona(datos: ConsultaMapa):
+    """Calcula una serie anual real; limita a 20 fechas equiespaciadas para evitar sobrecarga."""
+    try:
+        anio_ini = int(datos.anio)
+        anio_fin = int(datos.geometria.get("_anio_final", anio_ini))
+        geo = dict(datos.geometria)
+        geo.pop("_anio_final", None)
+        region = ee.Geometry(geo)
+        paso = max(1, int((anio_fin - anio_ini + 18) / 19))
+        years = list(range(anio_ini, anio_fin + 1, paso))
+        if not years or years[-1] != anio_fin:
+            years.append(anio_fin)
+        serie = []
+        for year in years:
+            base = obtener_imagen_por_año(year, region)
+            idx = calcular_todos_los_indices(base, datos.indice, year).rename("indice").clip(region)
+            st = idx.reduceRegion(
+                reducer=ee.Reducer.mean(), geometry=region,
+                scale=20 if year >= 2015 else 30, maxPixels=1e9, bestEffort=True
+            ).getInfo() or {}
+            value = st.get("indice")
+            if value is not None:
+                serie.append({"anio": year, "media": round(float(value), 5)})
+        if not serie:
+            raise RuntimeError("No se obtuvieron valores válidos para la serie temporal.")
+        return {"status": "success", "serie": serie, "intervalo_muestreo": paso}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/descargar-png")
+def descargar_mapa_png(datos: ConsultaMapa):
+    """Entrega un mapa PNG renderizado por Earth Engine; no depende de capturas del navegador."""
+    try:
+        region = ee.Geometry(datos.geometria)
+        base = obtener_imagen_por_año(datos.anio, region)
+        indice = calcular_todos_los_indices(base, datos.indice, datos.anio).clip(region)
+        paleta, vmin, vmax = obtener_paleta_y_rangos(datos.indice)
+        url = indice.getThumbURL({
+            "region": region, "dimensions": 1800, "format": "png",
+            "min": vmin, "max": vmax, "palette": paleta
+        })
+        response = requests.get(url, timeout=90)
+        response.raise_for_status()
+        return StreamingResponse(io.BytesIO(response.content), media_type="image/png",
+            headers={"Content-Disposition": f"attachment; filename=MAPA_{datos.indice}_{datos.anio}.png"})
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.post("/descargar-pdf")
 def descargar_pdf_reporte(datos: DatosReportePDF):
     if not REPORTLAB_DISPONIBLE:
         raise HTTPException(status_code=500, detail="ReportLab no disponible.")
-        
     try:
         buffer = io.BytesIO()
-        doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=40, leftMargin=40, topMargin=40, bottomMargin=40)
+        doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=34, leftMargin=34, topMargin=34, bottomMargin=34)
         story = []
-        
         styles = getSampleStyleSheet()
-        style_titulo = ParagraphStyle('T1', parent=styles['Heading1'], fontSize=16, textColor=colors.HexColor('#0F3A20'), spaceAfter=12)
-        style_sub = ParagraphStyle('T2', parent=styles['Heading2'], fontSize=12, textColor=colors.HexColor('#2C3E50'), spaceAfter=8)
-        style_txt = ParagraphStyle('TXT', parent=styles['Normal'], fontSize=10, leading=14)
-        style_th = ParagraphStyle('TH', parent=styles['Normal'], fontSize=10, fontName='Helvetica-Bold', textColor=colors.white)
-
-        story.append(Paragraph("GEOPORTAL NACIONAL PERUANO — REPORTE TÉCNICO", style_titulo))
-        story.append(Paragraph(f"<b>Ubicación:</b> {datos.departamento} -> {datos.provincia} -> {datos.distrito}", style_txt))
-        story.append(Paragraph(f"<b>Satélite:</b> {datos.satelite}", style_txt))
-        story.append(Spacer(1, 15))
-        
-        story.append(Paragraph("Resultados del Análisis", style_sub))
-        
-        tabla_datos = [
-            [Paragraph("Métrica", style_th), Paragraph("Valor", style_th)],
-            [Paragraph("Índice Seleccionado", style_txt), Paragraph(datos.indice.upper(), style_txt)],
-            [Paragraph("Año", style_txt), Paragraph(str(datos.anio), style_txt)],
-        ]
-        
-        t = Table(tabla_datos, colWidths=[240, 240])
-        t.setStyle(TableStyle([
-            ('BACKGROUND', (0,0), (1,0), colors.HexColor('#0F3A20')),
-            ('ALIGN', (0,0), (-1,-1), 'LEFT'),
-            ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor('#BDC3C7')),
-        ]))
-        story.append(KeepTogether([t]))
-        
+        title = ParagraphStyle("GeoTitle", parent=styles["Title"], fontSize=17, textColor=colors.HexColor("#14532d"), spaceAfter=10)
+        sub = ParagraphStyle("GeoSub", parent=styles["Heading2"], fontSize=12, textColor=colors.HexColor("#1e3a8a"), spaceBefore=10, spaceAfter=6)
+        normal = ParagraphStyle("GeoNormal", parent=styles["BodyText"], fontSize=8, leading=11)
+        cell = ParagraphStyle("GeoCell", parent=normal, fontSize=7)
+        story.append(Paragraph("GEOVISOR PERÚ — INFORME TÉCNICO DE ANÁLISIS ESPACIAL", title))
+        safe = lambda value: html.escape(str(value if value is not None else "—"))
+        story.append(Paragraph(f"<b>Área:</b> {safe(datos.departamento)} / {safe(datos.provincia)} / {safe(datos.distrito)}", normal))
+        story.append(Paragraph(f"<b>Índice:</b> {safe(datos.indice.upper())} &nbsp;&nbsp; <b>Periodo:</b> {datos.anio}–{datos.anio_final or datos.anio} &nbsp;&nbsp; <b>Sensor:</b> {safe(datos.satelite)}", normal))
+        story.append(Paragraph("1. Resultados estadísticos", sub))
+        r = datos.resultados or {}
+        rows = [[Paragraph("<b>Indicador</b>", cell), Paragraph("<b>Resultado</b>", cell)]]
+        labels = [("Área analizada (km²)", "area_km2"), ("Media", "val_prom"), ("Mediana", "val_median"),
+                  ("Desviación estándar", "val_std"), ("Mínimo", "val_min"), ("Máximo", "val_max"),
+                  ("Percentil 25", "val_p25"), ("Percentil 75", "val_p75"), ("Píxeles válidos", "pixel_count"),
+                  ("Escenas utilizadas", "scene_count")]
+        for label, key in labels:
+            rows.append([Paragraph(label, cell), Paragraph(safe(r.get(key, "No disponible")), cell)])
+        table = Table(rows, colWidths=[260, 240], repeatRows=1)
+        table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#14532d")),
+            ("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),
+            ("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f8fafc")]),
+            ("VALIGN",(0,0),(-1,-1),"MIDDLE"),("PADDING",(0,0),(-1,-1),5)]))
+        story.append(table)
+        story.append(Paragraph("2. Evolución temporal", sub))
+        serie = datos.serie_temporal or []
+        if serie:
+            sr = [[Paragraph("<b>Año</b>",cell),Paragraph("<b>Media del índice</b>",cell)]]
+            sr += [[Paragraph(safe(x.get("anio")),cell),Paragraph(safe(x.get("media")),cell)] for x in serie]
+            st = Table(sr, colWidths=[120, 180], repeatRows=1)
+            st.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1e3a8a")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("PADDING",(0,0),(-1,-1),4)]))
+            story.append(st)
+        else:
+            story.append(Paragraph("No se adjuntó una serie temporal válida.", normal))
+        story.append(Paragraph("3. Clasificación del cambio", sub))
+        cls = datos.clasificacion or {}
+        class_names = ["Disminución fuerte","Disminución moderada","Sin cambio","Aumento moderado","Aumento fuerte"]
+        cp = cls.get("class_percentages", {})
+        cr = [[Paragraph("<b>Clase</b>",cell),Paragraph("<b>Superficie relativa (%)</b>",cell)]]
+        for idx, name in enumerate(class_names, 1):
+            cr.append([Paragraph(name,cell),Paragraph(safe(cp.get(str(idx), 0)),cell)])
+        ct = Table(cr, colWidths=[260,240], repeatRows=1)
+        ct.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#92400e")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("PADDING",(0,0),(-1,-1),4)]))
+        story.append(ct)
+        story.append(Paragraph("4. Gráficos del análisis", sub))
+        for key, caption in [("linea","Serie temporal"),("histograma","Resumen estadístico"),("cobertura","Clasificación"),("distribucion","Distribución")]:
+            raw = (datos.graficos or {}).get(key)
+            if raw and "," in raw:
+                try:
+                    image_data = base64.b64decode(raw.split(",",1)[1])
+                    pic = ReportImage(io.BytesIO(image_data), width=500, height=180, kind="proportional")
+                    story.append(Paragraph(caption, normal))
+                    story.append(pic)
+                    story.append(Spacer(1, 6))
+                except Exception:
+                    story.append(Paragraph(f"{caption}: imagen no disponible.", normal))
+        story.append(Paragraph("5. Metodología y limitaciones", sub))
+        story.append(Paragraph("Los resultados corresponden a composiciones anuales de imágenes Landsat o Sentinel-2 según disponibilidad temporal, con máscaras de calidad y cálculo del índice espectral seleccionado. La comparación de cambio se calcula como valor del año final menos valor del año inicial. Las clases representan disminución, estabilidad y aumento del índice; no equivalen automáticamente a pérdida o ganancia de cobertura forestal para todos los índices.", normal))
         doc.build(story)
         buffer.seek(0)
-        
-        return StreamingResponse(
-            buffer, 
-            media_type="application/pdf", 
-            headers={"Content-Disposition": f"attachment; filename=REPORTE_{datos.indice.upper()}_{datos.anio}.pdf"}
-        )
+        return StreamingResponse(buffer, media_type="application/pdf",
+            headers={"Content-Disposition": f"attachment; filename=INFORME_{datos.indice.upper()}_{datos.anio}_{datos.anio_final or datos.anio}.pdf"})
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
