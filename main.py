@@ -437,7 +437,7 @@ def descargar_tiff_zona(datos: ConsultaMapa):
     try:
         region_ee = ee.Geometry(datos.geometria)
         imagen_base = obtener_imagen_por_año(datos.anio, region_ee, datos.satelite)
-        resultado_indice = calcular_todos_los_indices(imagen_base, datos.indice, datos.anio)
+        resultado_indice = calcular_todos_los_indices(imagen_base, datos.indice, datos.anio, datos.satelite)
         resultado_recortado = resultado_indice.clip(region_ee)
         
         scale = int(imagen_base.get('scale_m').getInfo() or 30)
