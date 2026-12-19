@@ -110,6 +110,8 @@ class DatosReportePDF(BaseModel):
     graficos: Dict[str, str] = Field(default_factory=dict)
     indicadores: Dict[str, Any] = Field(default_factory=dict)
     indices: Dict[str, Any] = Field(default_factory=dict)
+    indicadores: Dict[str, Any] = Field(default_factory=dict)
+    indices: Dict[str, Any] = Field(default_factory=dict)
 
 
 # --- PROCESADORES SATELITALES ---
@@ -577,7 +579,26 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
         ct = Table(cr, colWidths=[260,240], repeatRows=1)
         ct.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#92400e")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("PADDING",(0,0),(-1,-1),4)]))
         story.append(ct)
-        story.append(Paragraph("4. Mapas del análisis", sub))
+
+        story.append(Paragraph("4. Indicadores ambientales y medias multíndice", sub))
+        metric_rows = [[Paragraph("<b>Indicador</b>",cell),Paragraph("<b>Valor</b>",cell),Paragraph("<b>Fuente / interpretación</b>",cell)]]
+        metrics = datos.indicadores or {}
+        for label,key,source in [
+            ("Temperatura media anual (°C)","temperature_c","ERA5-Land · temperatura del aire a 2 m"),
+            ("Precipitación anual (mm)","precipitation_mm","CHIRPS · acumulado anual"),
+            ("Productividad primaria neta (kg C/ha/año)","npp_kg_c_ha_year","MODIS MOD17 · no es stock de carbono"),
+            ("Estabilidad temporal (0–1)","stability_index","Coeficiente de variación · proxy"),
+            ("Recuperación relativa","resilience_proxy","Respecto al mínimo de la serie · proxy"),
+            ("Estrés vegetal (0–1)","vegetation_stress_proxy","Proxy derivado del índice")
+        ]:
+            value=metrics.get(key)
+            metric_rows.append([Paragraph(label,cell),Paragraph(safe(round(float(value),3)) if value is not None else "No disponible",cell),Paragraph(source,cell)])
+        for key,value in (datos.indices or {}).items():
+            metric_rows.append([Paragraph("Media espacial "+safe(key),cell),Paragraph(safe(round(float(value),5)) if value is not None else "No disponible",cell),Paragraph("Promedio de píxeles válidos en el área",cell)])
+        mt=Table(metric_rows,colWidths=[175,95,195],repeatRows=1)
+        mt.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#176B5B")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#F3F7F6")]),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#D5E0DD")),("VALIGN",(0,0),(-1,-1),"TOP"),("LEFTPADDING",(0,0),(-1,-1),6),("RIGHTPADDING",(0,0),(-1,-1),6),("TOPPADDING",(0,0),(-1,-1),5),("BOTTOMPADDING",(0,0),(-1,-1),5)]))
+        story.append(mt)
+        story.append(Paragraph("5. Mapas del análisis", sub))
         try:
             region = ee.Geometry(datos.geometria)
             paleta, vmin, vmax = obtener_paleta_y_rangos(datos.indice)
@@ -605,7 +626,7 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                 story.append(ReportImage(io.BytesIO(change_response.content), width=500, height=230, kind="proportional"))
         except Exception as map_error:
             story.append(Paragraph("No fue posible adjuntar las vistas cartográficas: " + safe(map_error), normal))
-        story.append(Paragraph("5. Gráficos del análisis", sub))
+        story.append(Paragraph("6. Gráficos del análisis", sub))
         for key, caption in [("linea","Serie temporal"),("histograma","Resumen estadístico"),("cobertura","Clasificación"),("distribucion","Distribución")]:
             raw = (datos.graficos or {}).get(key)
             if raw and "," in raw:
@@ -617,7 +638,7 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                     story.append(Spacer(1, 6))
                 except Exception:
                     story.append(Paragraph(f"{caption}: imagen no disponible.", normal))
-        story.append(Paragraph("6. Metodología y limitaciones", sub))
+        story.append(Paragraph("7. Metodología, fuentes y limitaciones", sub))
         story.append(Paragraph("Los resultados corresponden a composiciones anuales de imágenes Landsat o Sentinel-2 según disponibilidad temporal, con máscaras de calidad y cálculo del índice espectral seleccionado. La comparación de cambio se calcula como valor del año final menos valor del año inicial. Las clases representan disminución, estabilidad y aumento del índice; no equivalen automáticamente a pérdida o ganancia de cobertura forestal para todos los índices.", normal))
         doc.build(story)
         buffer.seek(0)
