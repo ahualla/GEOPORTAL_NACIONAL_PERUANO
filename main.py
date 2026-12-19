@@ -296,7 +296,8 @@ def procesar_mapa_zona(datos: ConsultaMapa):
             "val_p75": round(valor_p75, 3) if valor_p75 is not None else None,
             "val_std": round(valor_std, 3) if valor_std is not None else None,
             "pixel_count": int(pixeles or 0),
-            "scene_count": int(escenas or 0)
+            "scene_count": int(escenas or 0),
+            "cloud_pct": round(float(imagen_base.get("cloud_mean").getInfo()),1) if imagen_base.get("cloud_mean").getInfo() is not None and float(imagen_base.get("cloud_mean").getInfo()) >= 0 else None
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
