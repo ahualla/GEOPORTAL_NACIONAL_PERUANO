@@ -110,8 +110,6 @@ class DatosReportePDF(BaseModel):
     graficos: Dict[str, str] = Field(default_factory=dict)
     indicadores: Dict[str, Any] = Field(default_factory=dict)
     indices: Dict[str, Any] = Field(default_factory=dict)
-    indicadores: Dict[str, Any] = Field(default_factory=dict)
-    indices: Dict[str, Any] = Field(default_factory=dict)
 
 
 # --- PROCESADORES SATELITALES ---
