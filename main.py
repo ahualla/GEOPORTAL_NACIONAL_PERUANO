@@ -70,7 +70,7 @@ except Exception as e:
 
 
 # --- MODELOS DE DATOS (Mapeo estricto y flexible frontend/backend) ---
-INDICES_SOPORTADOS = ["NDVI", "EVI", "SAVI", "GCI", "MSAVI", "ARVI", "NDRE", "NDWI", "MNDWI", "NDMI", "LSWI", "NDSI", "BAI", "BSI", "NBR", "CRI", "VV", "VH", "VV_VH_RATIO", "RVI"]
+INDICES_SOPORTADOS = ["NDVI", "EVI", "SAVI", "GCI", "MSAVI", "ARVI", "NDRE", "NDWI", "MNDWI", "NDMI", "LSWI", "NDSI", "BAI", "BSI", "NBR", "VV", "VH", "VV_VH_RATIO", "RVI"]
 
 class ConsultaMapa(BaseModel):
     indice: str
@@ -214,7 +214,6 @@ def calcular_todos_los_indices(image, indice_nombre, año, sensor_override=None)
     if ind=="BAI":
         d=red.subtract(0.1).pow(2).add(nir.subtract(0.06).pow(2))
         return ee.Image.constant(1).divide(d.max(1e-6)).rename(ind)
-    if ind=="CRI": return swir.divide(green.max(1e-6)).subtract(1).rename(ind)
     raise ValueError(f"Índice no implementado: {ind}")
 
 def obtener_paleta_y_rangos(indice_nombre):
@@ -323,7 +322,7 @@ def resumen_indices_zona(datos: ConsultaMapa):
         region=ee.Geometry(datos.geometria)
         image=obtener_imagen_por_año(datos.anio,region,datos.satelite)
         sensor=str(datos.satelite).lower()
-        candidates=["NDVI","EVI","SAVI","GCI","MSAVI","ARVI","NDWI","MNDWI","NDMI","LSWI","NDSI","BAI","BSI","NBR","CRI"]
+        candidates=["NDVI","EVI","SAVI","GCI","MSAVI","ARVI","NDWI","MNDWI","NDMI","LSWI","NDSI","BAI","BSI","NBR"]
         if sensor=="sentinel 2" or sensor=="sentinel 3": candidates.append("NDRE")
         if sensor=="sentinel 3": candidates=["NDVI","EVI","SAVI","GCI","MSAVI","ARVI","NDRE","NDWI"]
         if sensor=="sentinel 1": candidates=["VV","VH","VV_VH_RATIO","RVI"]
