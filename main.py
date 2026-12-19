@@ -227,10 +227,11 @@ def procesar_mapa_zona(datos: ConsultaMapa):
         area_calculada = region_ee.area().divide(1000000).getInfo()
         
         stats = resultado_recortado.reduceRegion(
-            reducer=ee.Reducer.mean().combine(
-                reducer2=ee.Reducer.minMax(),
-                sharedInputs=True
-            ),
+            reducer=(ee.Reducer.mean()
+                .combine(ee.Reducer.minMax(), sharedInputs=True)
+                .combine(ee.Reducer.stdDev(), sharedInputs=True)
+                .combine(ee.Reducer.percentile([25, 50, 75]), sharedInputs=True)
+                .combine(ee.Reducer.count(), sharedInputs=True)),
             geometry=region_ee,
             scale=30,
             maxPixels=1e9,
