@@ -269,7 +269,13 @@ def procesar_mapa_zona(datos: ConsultaMapa):
             "area_km2": round(area_calculada, 2),
             "val_prom": round(valor_promedio, 3),
             "val_max": round(valor_maximo, 3),
-            "val_min": round(valor_minimo, 3)
+            "val_min": round(valor_minimo, 3),
+            "val_median": round(valor_mediana, 3) if valor_mediana is not None else None,
+            "val_p25": round(valor_p25, 3) if valor_p25 is not None else None,
+            "val_p75": round(valor_p75, 3) if valor_p75 is not None else None,
+            "val_std": round(valor_std, 3) if valor_std is not None else None,
+            "pixel_count": int(pixeles or 0),
+            "scene_count": int(escenas or 0)
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
