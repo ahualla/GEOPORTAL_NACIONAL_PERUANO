@@ -477,12 +477,26 @@ def comparar_indice_zona(datos: ConsultaMapa):
         total = sum(areas.values()) or 1
         porcentajes = {k: round(v * 100 / total, 2) for k, v in areas.items()}
         areas_km2 = {k: round(v / 1e6, 3) for k, v in areas.items()}
+        vis_stats = cambio.reduceRegion(
+            reducer=ee.Reducer.percentile([2, 98]), geometry=region,
+            scale=int(img_fin.get("scale_m").getInfo() or 30),
+            maxPixels=1e9, bestEffort=True, tileScale=4
+        ).getInfo() or {}
+        vis_min = vis_stats.get("cambio_p2")
+        vis_max = vis_stats.get("cambio_p98")
+        vis_min = float(vis_min) if vis_min is not None else -0.3
+        vis_max = float(vis_max) if vis_max is not None else 0.3
+        if vis_max - vis_min < 1e-6:
+            vis_min -= 0.01
+            vis_max += 0.01
+        change_tile = cambio.getMapId({"min": vis_min, "max": vis_max, "palette": ["#b91c1c", "#f8fafc", "#15803d"]})["tile_fetcher"].url_format
         return {
             "status": "success", "anio_inicial": anio_inicial, "anio_final": anio_final,
-            "change_tile_url": cambio.getMapId({"min": -0.3, "max": 0.3, "palette": ["#b91c1c", "#f8fafc", "#15803d"]})["tile_fetcher"].url_format,
+            "change_tile_url": change_tile, "change_min": vis_min, "change_max": vis_max,
             "classification_tile_url": tile, "class_percentages": porcentajes, "class_area_km2": areas_km2,
             "thresholds": [t1, t2, t3, t4],
-            "class_labels": ["Disminución fuerte", "Disminución moderada", "Sin cambio", "Aumento moderado", "Aumento fuerte"]
+            "class_labels": ["Disminución fuerte", "Disminución moderada", "Sin cambio", "Aumento moderado", "Aumento fuerte"],
+            "class_colors": ["#b91c1c", "#f97316", "#fde68a", "#84cc16", "#15803d"]
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -689,7 +703,10 @@ def descargar_shp_data(datos: DatosReportePDF):
             filename='Geoportal_Export'
         )
         
-        respuesta_gee = requests.get(url_shp_gee, timeout=30)
+        respuesta_gee = requests.get(url_shp_gee, timeout=90)
+        respuesta_gee.raise_for_status()
+        if not respuesta_gee.content.startswith(b"PK"):
+            raise RuntimeError("Google Earth Engine no devolvió un ZIP SHP válido.")
         buffer_zip = io.BytesIO(respuesta_gee.content)
         buffer_zip.seek(0)
         
