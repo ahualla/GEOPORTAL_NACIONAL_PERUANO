@@ -438,12 +438,22 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
         story.append(Paragraph(f"<b>Área:</b> {safe(datos.departamento)} / {safe(datos.provincia)} / {safe(datos.distrito)}", normal))
         story.append(Paragraph(f"<b>Índice:</b> {safe(datos.indice.upper())} &nbsp;&nbsp; <b>Periodo:</b> {datos.anio}–{datos.anio_final or datos.anio} &nbsp;&nbsp; <b>Sensor:</b> {safe(datos.satelite)}", normal))
         story.append(Paragraph("1. Resultados estadísticos", sub))
-        r = datos.resultados or {}
+        all_results = datos.resultados or {}
+        r = all_results.get("final", all_results)
+        r0 = all_results.get("inicio", {})
         rows = [[Paragraph("<b>Indicador</b>", cell), Paragraph("<b>Resultado</b>", cell)]]
         labels = [("Área analizada (km²)", "area_km2"), ("Media", "val_prom"), ("Mediana", "val_median"),
                   ("Desviación estándar", "val_std"), ("Mínimo", "val_min"), ("Máximo", "val_max"),
                   ("Percentil 25", "val_p25"), ("Percentil 75", "val_p75"), ("Píxeles válidos", "pixel_count"),
                   ("Escenas utilizadas", "scene_count")]
+        if r0:
+            rows.append([Paragraph("Media del año inicial", cell), Paragraph(safe(r0.get("val_prom", "No disponible")), cell)])
+            rows.append([Paragraph("Media del año final", cell), Paragraph(safe(r.get("val_prom", "No disponible")), cell)])
+            try:
+                delta_mean = float(r.get("val_prom")) - float(r0.get("val_prom"))
+                rows.append([Paragraph("Cambio absoluto de la media", cell), Paragraph(safe(round(delta_mean, 5)), cell)])
+            except (TypeError, ValueError):
+                pass
         for label, key in labels:
             rows.append([Paragraph(label, cell), Paragraph(safe(r.get(key, "No disponible")), cell)])
         table = Table(rows, colWidths=[260, 240], repeatRows=1)
