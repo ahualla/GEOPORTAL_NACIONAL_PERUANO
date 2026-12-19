@@ -348,17 +348,20 @@ def comparar_indice_zona(datos: ConsultaMapa):
         paleta = ["#b91c1c", "#f97316", "#fde68a", "#84cc16", "#15803d"]
         vis = {"min": 1, "max": 5, "palette": paleta}
         tile = clases.getMapId(vis)["tile_fetcher"].url_format
-        hist = clases.reduceRegion(
-            reducer=ee.Reducer.frequencyHistogram(), geometry=region,
+        area_clase = ee.Image.pixelArea().rename("area").addBands(clases)
+        hist = area_clase.reduceRegion(
+            reducer=ee.Reducer.sum().group(groupField=1, groupName="clase"), geometry=region,
             scale=20 if anio_final >= 2015 else 30, maxPixels=1e9, bestEffort=True
         ).getInfo() or {}
-        frecuencias = hist.get("clase", {})
-        total = sum(float(v) for v in frecuencias.values()) or 1
-        porcentajes = {str(int(float(k))): round(float(v) * 100 / total, 2) for k, v in frecuencias.items()}
+        grupos = hist.get("groups", [])
+        areas = {str(int(item["clase"])): float(item["sum"]) for item in grupos}
+        total = sum(areas.values()) or 1
+        porcentajes = {k: round(v * 100 / total, 2) for k, v in areas.items()}
+        areas_km2 = {k: round(v / 1e6, 3) for k, v in areas.items()}
         return {
             "status": "success", "anio_inicial": anio_inicial, "anio_final": anio_final,
             "change_tile_url": cambio.getMapId({"min": -0.3, "max": 0.3, "palette": ["#b91c1c", "#f8fafc", "#15803d"]})["tile_fetcher"].url_format,
-            "classification_tile_url": tile, "class_percentages": porcentajes,
+            "classification_tile_url": tile, "class_percentages": porcentajes, "class_area_km2": areas_km2,
             "thresholds": [t1, t2, t3, t4],
             "class_labels": ["Disminución fuerte", "Disminución moderada", "Sin cambio", "Aumento moderado", "Aumento fuerte"]
         }
