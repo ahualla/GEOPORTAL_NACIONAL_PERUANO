@@ -275,9 +275,9 @@ def procesar_mapa_zona(datos: ConsultaMapa):
             stats = {}
             
         nombre_banda = datos.indice.upper()
-        valor_promedio = stats.get(f"{nombre_banda}_mean", 0.0)
-        valor_maximo = stats.get(f"{nombre_banda}_max", 0.0)
-        valor_minimo = stats.get(f"{nombre_banda}_min", 0.0)
+        valor_promedio = stats.get(f"{nombre_banda}_mean")
+        valor_maximo = stats.get(f"{nombre_banda}_max")
+        valor_minimo = stats.get(f"{nombre_banda}_min")
         valor_mediana = stats.get(f"{nombre_banda}_p50")
         valor_p25 = stats.get(f"{nombre_banda}_p25")
         valor_p75 = stats.get(f"{nombre_banda}_p75")
@@ -286,9 +286,9 @@ def procesar_mapa_zona(datos: ConsultaMapa):
         escenas = imagen_base.get("scene_count").getInfo()
         
         # Ajuste preventivo frente a nulos
-        valor_promedio = 0.0 if valor_promedio is None else valor_promedio
-        valor_maximo = 0.0 if valor_maximo is None else valor_maximo
-        valor_minimo = 0.0 if valor_minimo is None else valor_minimo
+        valor_promedio = float(valor_promedio) if valor_promedio is not None else None
+        valor_maximo = float(valor_maximo) if valor_maximo is not None else None
+        valor_minimo = float(valor_minimo) if valor_minimo is not None else None
 
         paleta, min_val, max_val = obtener_paleta_y_rangos(datos.indice)
         map_id_dict = resultado_recortado.getMapId({'min': min_val, 'max': max_val, 'palette': paleta})
@@ -300,9 +300,9 @@ def procesar_mapa_zona(datos: ConsultaMapa):
             "año": datos.anio,
             "tile_url": map_id_dict['tile_fetcher'].url_format,
             "area_km2": round(area_calculada, 2),
-            "val_prom": round(valor_promedio, 3),
-            "val_max": round(valor_maximo, 3),
-            "val_min": round(valor_minimo, 3),
+            "val_prom": round(valor_promedio, 3) if valor_promedio is not None else None,
+            "val_max": round(valor_maximo, 3) if valor_maximo is not None else None,
+            "val_min": round(valor_minimo, 3) if valor_minimo is not None else None,
             "val_median": round(valor_mediana, 3) if valor_mediana is not None else None,
             "val_p25": round(valor_p25, 3) if valor_p25 is not None else None,
             "val_p75": round(valor_p75, 3) if valor_p75 is not None else None,
