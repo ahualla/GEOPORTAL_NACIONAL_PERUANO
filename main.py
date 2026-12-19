@@ -115,12 +115,24 @@ class DatosReportePDF(BaseModel):
 # --- PROCESADORES SATELITALES ---
 
 def obtener_imagen_por_año(año, region_ee, satelite="auto"):
-    """Composición anual por misión con metadatos de resolución."""
+    """Composición anual por misión; valida la ventana temporal antes de consultar GEE."""
     if not GEE_CONECTADO:
         raise RuntimeError("Google Earth Engine no está autenticado.")
-    sensor=(satelite or "auto").strip().lower()
-    if sensor=="auto":
-        sensor="landsat 5" if año<=1998 else ("landsat 7" if año<=2012 else ("landsat 8" if año<=2020 else "landsat 9"))
+    año = int(año)
+    sensor = (satelite or "auto").strip().lower()
+    if sensor == "auto":
+        sensor = "landsat 5" if año <= 1998 else ("landsat 7" if año <= 2012 else ("landsat 8" if año <= 2020 else "landsat 9"))
+    ventanas = {
+        "landsat 5": (1984, 2011), "landsat 7": (1999, 2024),
+        "landsat 8": (2013, 2026), "landsat 9": (2021, 2026),
+        "sentinel 1": (2014, 2026), "sentinel 2": (2015, 2026),
+        "sentinel 3": (2016, 2026)
+    }
+    if sensor not in ventanas:
+        raise ValueError(f"Sensor no reconocido: {satelite}")
+    minimo, maximo = ventanas[sensor]
+    if año < minimo or año > maximo:
+        raise ValueError(f"{satelite} no tiene cobertura operativa para {año}. Rango admitido: {minimo}–{maximo}.")
     start,end=f"{año}-01-01",f"{año+1}-01-01"
     def mask_landsat(img):
         qa=img.select("QA_PIXEL")
@@ -173,9 +185,9 @@ def obtener_imagen_por_año(año, region_ee, satelite="auto"):
     raise RuntimeError(f"Sensor no reconocido: {satelite}")
 
 
-def calcular_todos_los_indices(image, indice_nombre, año):
+def calcular_todos_los_indices(image, indice_nombre, año, sensor_override=None):
     ind=indice_nombre.upper()
-    sensor=str(image.get("sensor").getInfo() or "").lower()
+    sensor=(sensor_override or str(image.get("sensor").getInfo() or "")).lower()
     if sensor=="sentinel 1":
         vv=image.select("VV"); vh=image.select("VH")
         if ind=="VV": return vv.log10().multiply(10).rename("VV")
