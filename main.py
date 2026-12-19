@@ -20,6 +20,9 @@ try:
 except ImportError:
     REPORTLAB_DISPONIBLE = False
 
+GEE_CONECTADO = False
+GEE_ERROR = None
+
 app = FastAPI(
     title="Geoportal Nacional Peruano API",
     description="Backend de alto rendimiento para análisis geoespacial con Google Earth Engine",
@@ -45,17 +48,22 @@ try:
             key_data=json.dumps(info_credenciales)
         )
         ee.Initialize(credentials, project='ee-tesistambopata1')
+        GEE_CONECTADO = True
         print("✔ GEE conectado en producción.")
     else:
         ruta_json_local = "ee-tesistambopata1-ecf622e54bef.json" 
         if os.path.exists(ruta_json_local):
             credentials = ee.ServiceAccountCredentials.from_json_keyfile(ruta_json_local)
             ee.Initialize(credentials, project='ee-tesistambopata1')
+            GEE_CONECTADO = True
             print(f"✔ GEE conectado localmente usando: {ruta_json_local}")
         else:
             ee.Initialize(project='ee-tesistambopata1')
+            GEE_CONECTADO = True
             print("✔ GEE conectado.")
 except Exception as e:
+    GEE_ERROR = str(e)
+    GEE_CONECTADO = False
     print("❌ Error de conexión con Earth Engine:", str(e))
 
 
@@ -96,32 +104,67 @@ class DatosReportePDF(BaseModel):
 
 # --- PROCESADORES SATELITALES ---
 def obtener_imagen_por_año(año, region_ee):
+    """Compone una imagen anual con reflectancia escalada y máscara de nubes."""
+    if not GEE_CONECTADO:
+        raise RuntimeError("Google Earth Engine no está autenticado en el backend. Revisa GEE_JSON y los permisos del proyecto ee-tesistambopata1.")
+
     start_date = f"{año}-01-01"
-    end_date = f"{año}-12-31"
+    end_date = f"{año + 1}-01-01"
 
-    if año >= 2015:  # Sentinel-2
-        coleccion = (ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
-                     .filterDate(start_date, end_date)
-                     .filterBounds(region_ee)  
-                     .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', 40)))
-        img = coleccion.median()
-        return img.select(['B2', 'B3', 'B4', 'B5', 'B8', 'B11'], ['BLUE', 'GREEN', 'RED', 'RED_EDGE', 'NIR', 'SWIR'])
+    def mask_landsat(image):
+        qa = image.select("QA_PIXEL")
+        mask = (qa.bitwiseAnd(1 << 0).eq(0)
+                .And(qa.bitwiseAnd(1 << 1).eq(0))
+                .And(qa.bitwiseAnd(1 << 2).eq(0))
+                .And(qa.bitwiseAnd(1 << 3).eq(0))
+                .And(qa.bitwiseAnd(1 << 4).eq(0))
+                .And(qa.bitwiseAnd(1 << 5).eq(0)))
+        return image.updateMask(mask)
 
-    elif año >= 2013:  # Landsat 8
-        coleccion = (ee.ImageCollection('LANDSAT/LC08/C02/T1_L2')
-                     .filterDate(start_date, end_date)
-                     .filterBounds(region_ee)
-                     .filter(ee.Filter.lt('CLOUD_COVER', 40)))
-        img = coleccion.median()
-        return img.select(['SR_B2', 'SR_B3', 'SR_B4', 'SR_B5', 'SR_B6'], ['BLUE', 'GREEN', 'RED', 'NIR', 'SWIR']).addBands(ee.Image(0).rename('RED_EDGE'))
-
-    else:  # Landsat 5
-        coleccion = (ee.ImageCollection('LANDSAT/LT05/C02/T1_L2')
+    if año >= 2015:
+        coleccion = (ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
                      .filterDate(start_date, end_date)
                      .filterBounds(region_ee)
-                     .filter(ee.Filter.lt('CLOUD_COVER', 40)))
-        img = coleccion.median()
-        return img.select(['SR_B1', 'SR_B2', 'SR_B3', 'SR_B4', 'SR_B5'], ['BLUE', 'GREEN', 'RED', 'NIR', 'SWIR']).addBands(ee.Image(0).rename('RED_EDGE'))
+                     .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 60)))
+        cantidad = coleccion.size().getInfo()
+        if cantidad == 0:
+            raise RuntimeError(f"No hay escenas Sentinel-2 SR disponibles para {año} en el área seleccionada.")
+        def preparar_sentinel(image):
+            scl = image.select("SCL")
+            mask = (scl.neq(3).And(scl.neq(8)).And(scl.neq(9))
+                    .And(scl.neq(10)).And(scl.neq(11)))
+            return image.updateMask(mask)
+        comp = coleccion.map(preparar_sentinel).median()
+        return (comp.select(["B2", "B3", "B4", "B5", "B8", "B11"],
+                            ["BLUE", "GREEN", "RED", "RED_EDGE", "NIR", "SWIR"])
+                .multiply(0.0001).set("scene_count", cantidad))
+
+    if año >= 2013:
+        coleccion = (ee.ImageCollection("LANDSAT/LC08/C02/T1_L2")
+                     .filterDate(start_date, end_date)
+                     .filterBounds(region_ee)
+                     .filter(ee.Filter.lt("CLOUD_COVER", 60)))
+        cantidad = coleccion.size().getInfo()
+        if cantidad == 0:
+            raise RuntimeError(f"No hay escenas Landsat 8 disponibles para {año} en el área seleccionada.")
+        comp = coleccion.map(mask_landsat).median()
+        reflectancia = (comp.select(["SR_B2", "SR_B3", "SR_B4", "SR_B5", "SR_B6"],
+                                     ["BLUE", "GREEN", "RED", "NIR", "SWIR"])
+                        .multiply(0.0000275).add(-0.2))
+        return reflectancia.addBands(ee.Image.constant(0).rename("RED_EDGE")).set("scene_count", cantidad)
+
+    coleccion = (ee.ImageCollection("LANDSAT/LT05/C02/T1_L2")
+                 .filterDate(start_date, end_date)
+                 .filterBounds(region_ee)
+                 .filter(ee.Filter.lt("CLOUD_COVER", 60)))
+    cantidad = coleccion.size().getInfo()
+    if cantidad == 0:
+        raise RuntimeError(f"No hay escenas Landsat 5 disponibles para {año} en el área seleccionada.")
+    comp = coleccion.map(mask_landsat).median()
+    reflectancia = (comp.select(["SR_B1", "SR_B2", "SR_B3", "SR_B4", "SR_B5"],
+                                 ["BLUE", "GREEN", "RED", "NIR", "SWIR"])
+                    .multiply(0.0000275).add(-0.2))
+    return reflectancia.addBands(ee.Image.constant(0).rename("RED_EDGE")).set("scene_count", cantidad)
 
 
 def calcular_todos_los_indices(image, indice_nombre, año):
@@ -170,6 +213,11 @@ def obtener_paleta_y_rangos(indice_nombre):
         return ['#2b9348', '#e5e5e5', '#f4a261', '#e76f51', '#b7094c', '#510a32'], -0.25, 0.65
 
 
+@app.get("/health")
+def health():
+    return {"service": "geoportal-nacional-peruano", "status": "ok", "gee_connected": GEE_CONECTADO, "gee_error": GEE_ERROR if not GEE_CONECTADO else None}
+
+
 # --- ENDPOINTS ---
 
 @app.post("/calcular-indice-zona")
@@ -184,10 +232,11 @@ def procesar_mapa_zona(datos: ConsultaMapa):
         area_calculada = region_ee.area().divide(1000000).getInfo()
         
         stats = resultado_recortado.reduceRegion(
-            reducer=ee.Reducer.mean().combine(
-                reducer2=ee.Reducer.minMax(),
-                sharedInputs=True
-            ),
+            reducer=(ee.Reducer.mean()
+                .combine(ee.Reducer.minMax(), sharedInputs=True)
+                .combine(ee.Reducer.stdDev(), sharedInputs=True)
+                .combine(ee.Reducer.percentile([25, 50, 75]), sharedInputs=True)
+                .combine(ee.Reducer.count(), sharedInputs=True)),
             geometry=region_ee,
             scale=30,
             maxPixels=1e9,
@@ -201,6 +250,12 @@ def procesar_mapa_zona(datos: ConsultaMapa):
         valor_promedio = stats.get(f"{nombre_banda}_mean", 0.0)
         valor_maximo = stats.get(f"{nombre_banda}_max", 0.0)
         valor_minimo = stats.get(f"{nombre_banda}_min", 0.0)
+        valor_mediana = stats.get(f"{nombre_banda}_p50")
+        valor_p25 = stats.get(f"{nombre_banda}_p25")
+        valor_p75 = stats.get(f"{nombre_banda}_p75")
+        valor_std = stats.get(f"{nombre_banda}_stdDev")
+        pixeles = stats.get(f"{nombre_banda}_count", 0)
+        escenas = imagen_base.get("scene_count").getInfo()
         
         # Ajuste preventivo frente a nulos
         valor_promedio = 0.0 if valor_promedio is None else valor_promedio
@@ -219,7 +274,13 @@ def procesar_mapa_zona(datos: ConsultaMapa):
             "area_km2": round(area_calculada, 2),
             "val_prom": round(valor_promedio, 3),
             "val_max": round(valor_maximo, 3),
-            "val_min": round(valor_minimo, 3)
+            "val_min": round(valor_minimo, 3),
+            "val_median": round(valor_mediana, 3) if valor_mediana is not None else None,
+            "val_p25": round(valor_p25, 3) if valor_p25 is not None else None,
+            "val_p75": round(valor_p75, 3) if valor_p75 is not None else None,
+            "val_std": round(valor_std, 3) if valor_std is not None else None,
+            "pixel_count": int(pixeles or 0),
+            "scene_count": int(escenas or 0)
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

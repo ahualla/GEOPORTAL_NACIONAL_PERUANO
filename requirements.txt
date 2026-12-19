@@ -2,3 +2,5 @@ fastapi
 uvicorn
 pydantic
 earthengine-api
+reportlab
+requests
