@@ -396,7 +396,7 @@ def indicadores_ambientales_zona(datos: ConsultaMapa):
 def descargar_tiff_zona(datos: ConsultaMapa):
     try:
         region_ee = ee.Geometry(datos.geometria)
-        imagen_base = obtener_imagen_por_año(datos.anio, region_ee)
+        imagen_base = obtener_imagen_por_año(datos.anio, region_ee, datos.satelite)
         resultado_indice = calcular_todos_los_indices(imagen_base, datos.indice, datos.anio)
         resultado_recortado = resultado_indice.clip(region_ee)
         
@@ -500,7 +500,7 @@ def descargar_mapa_png(datos: ConsultaMapa):
     """Entrega un mapa PNG renderizado por Earth Engine; no depende de capturas del navegador."""
     try:
         region = ee.Geometry(datos.geometria)
-        base = obtener_imagen_por_año(datos.anio, region)
+        base = obtener_imagen_por_año(datos.anio, region, datos.satelite)
         indice = calcular_todos_los_indices(base, datos.indice, datos.anio).clip(region)
         paleta, vmin, vmax = obtener_paleta_y_rangos(datos.indice)
         url = indice.getThumbURL({
@@ -604,7 +604,7 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
             if datos.anio_final and int(datos.anio_final) != int(datos.anio):
                 years_for_maps.append(int(datos.anio_final))
             for year in years_for_maps:
-                base_map = obtener_imagen_por_año(year, region)
+                base_map = obtener_imagen_por_año(year, region, datos.satelite)
                 index_map = calcular_todos_los_indices(base_map, datos.indice, year).clip(region)
                 thumb_url = index_map.getThumbURL({"region": region, "dimensions": 1400, "format": "png", "min": vmin, "max": vmax, "palette": paleta})
                 thumb_response = requests.get(thumb_url, timeout=90)
