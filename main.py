@@ -298,6 +298,96 @@ def procesar_mapa_zona(datos: ConsultaMapa):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+
+@app.post("/resumen-indices-zona")
+def resumen_indices_zona(datos: ConsultaMapa):
+    """Medias espaciales de los índices compatibles con el sensor elegido."""
+    try:
+        region=ee.Geometry(datos.geometria)
+        image=obtener_imagen_por_año(datos.anio,region,datos.satelite)
+        sensor=str(datos.satelite).lower()
+        candidates=["NDVI","EVI","SAVI","GCI","MSAVI","ARVI","NDWI","MNDWI","NDMI","LSWI","NDSI","BAI","BSI","NBR","CRI"]
+        if sensor=="sentinel 2" or sensor=="sentinel 3": candidates.append("NDRE")
+        if sensor=="sentinel 1": candidates=["VV","VH","VV_VH_RATIO","RVI"]
+        output={}
+        scale=int(image.get("scale_m").getInfo() or 30)
+        for name in candidates:
+            try:
+                idx=calcular_todos_los_indices(image,name,datos.anio).rename("v")
+                val=idx.reduceRegion(ee.Reducer.mean(),region,scale=scale,maxPixels=1e9,bestEffort=True).get("v").getInfo()
+                output[name]=round(float(val),5) if val is not None else None
+            except Exception as ex:
+                output[name]=None
+        return {"status":"success","sensor":datos.satelite,"year":datos.anio,"indices":output,
+                "valid_indices":sum(v is not None for v in output.values()),
+                "note":"Sentinel-3 OLCI usa radiancia TOA; sus índices son proxies espectrales y no son directamente comparables con reflectancia de superficie." if sensor=="sentinel 3" else ""}
+    except Exception as e:
+        raise HTTPException(status_code=500,detail=str(e))
+
+
+@app.post("/indicadores-ambientales-zona")
+def indicadores_ambientales_zona(datos: ConsultaMapa):
+    """Indicadores auxiliares: temperatura MODIS, precipitación CHIRPS, NPP MODIS y estabilidad temporal."""
+    try:
+        region=ee.Geometry(datos.geometria)
+        year=int(datos.anio)
+        # Temperatura de superficie MODIS diurna (°C), producto compuesto 8 días.
+        lst=ee.ImageCollection("MODIS/061/MOD11A2").filterDate(f"{year}-01-01",f"{year+1}-01-01").filterBounds(region).select("LST_Day_1km")
+        lst_count=lst.size().getInfo()
+        temp=None
+        if lst_count:
+            temp_img=lst.mean().multiply(0.02).subtract(273.15)
+            temp=temp_img.reduceRegion(ee.Reducer.mean(),region,1000,maxPixels=1e9,bestEffort=True).get("LST_Day_1km").getInfo()
+        # Precipitación CHIRPS: suma anual en mm.
+        rain=ee.ImageCollection("UCSB-CHG/CHIRPS/DAILY").filterDate(f"{year}-01-01",f"{year+1}-01-01").filterBounds(region).select("precipitation")
+        rain_count=rain.size().getInfo()
+        precip=None
+        if rain_count:
+            precip=rain.sum().reduceRegion(ee.Reducer.mean(),region,5500,maxPixels=1e9,bestEffort=True).get("precipitation").getInfo()
+        # NPP MODIS: productividad primaria neta anual, no stock de carbono.
+        npp_col=ee.ImageCollection("MODIS/061/MOD17A3HGF").filterDate(f"{year}-01-01",f"{year+1}-01-01").filterBounds(region).select("Npp")
+        npp_count=npp_col.size().getInfo()
+        npp=None
+        if npp_count:
+            # Npp scale factor 0.0001 kg C/m2; convert to kg C/ha/year.
+            npp=npp_col.first().multiply(0.0001).multiply(10000).reduceRegion(ee.Reducer.mean(),region,500,maxPixels=1e9,bestEffort=True).get("Npp").getInfo()
+        # Métricas de estabilidad y estrés como proxies de la serie del índice seleccionado.
+        temporal=[]
+        for y in range(max(1984,year-4),year+1):
+            try:
+                im=obtener_imagen_por_año(y,region,datos.satelite)
+                ix=calcular_todos_los_indices(im,datos.indice,y).rename("v")
+                val=ix.reduceRegion(ee.Reducer.mean(),region,int(im.get("scale_m").getInfo() or 30),maxPixels=1e9,bestEffort=True).get("v").getInfo()
+                if val is not None: temporal.append(float(val))
+            except Exception:
+                continue
+        stability=None
+        stress=None
+        resilience=None
+        if temporal:
+            mean=sum(temporal)/len(temporal)
+            sd=(sum((x-mean)**2 for x in temporal)/len(temporal))**0.5
+            stability=max(0.0,1.0-(sd/(abs(mean)+1e-6)))
+            stress=max(0.0,min(1.0,1.0-((temporal[-1]+1)/2))) if datos.indice.upper() in ["NDVI","EVI","SAVI","MSAVI","ARVI","NDRE"] else None
+            if len(temporal)>=3:
+                low=min(temporal)
+                resilience=(temporal[-1]-low)/(abs(mean-low)+1e-6)
+        return {"status":"success","year":year,
+            "temperature_c":round(float(temp),2) if temp is not None else None,
+            "precipitation_mm":round(float(precip),1) if precip is not None else None,
+            "npp_kg_c_ha_year":round(float(npp),1) if npp is not None else None,
+            "stability_index":round(float(stability),3) if stability is not None else None,
+            "resilience_proxy":round(float(resilience),3) if resilience is not None else None,
+            "vegetation_stress_proxy":round(float(stress),3) if stress is not None else None,
+            "temporal_samples":len(temporal),
+            "definitions":{"stability":"1 - coeficiente de variación de la media anual de los últimos 5 años; proxy, no estabilidad ecológica integral.",
+              "resilience":"recuperación relativa respecto al mínimo de la ventana temporal; proxy exploratorio.",
+              "stress":"proxy inverso del índice de vegetación normalizado; no sustituye mediciones fisiológicas.",
+              "carbon":"NPP MODIS, productividad primaria neta anual convertida a kg C/ha/año; no es stock de carbono."}}
+    except Exception as e:
+        raise HTTPException(status_code=500,detail=str(e))
+
+
 @app.post("/descargar-tiff")
 def descargar_tiff_zona(datos: ConsultaMapa):
     try:
