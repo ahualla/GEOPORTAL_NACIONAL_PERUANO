@@ -262,7 +262,7 @@ def procesar_mapa_zona(datos: ConsultaMapa):
     try:
         region_ee = ee.Geometry(datos.geometria)
         imagen_base = obtener_imagen_por_año(datos.anio, region_ee, datos.satelite)
-        resultado_indice = calcular_todos_los_indices(imagen_base, datos.indice, datos.anio)
+        resultado_indice = calcular_todos_los_indices(imagen_base, datos.indice, datos.anio, datos.satelite)
         resultado_recortado = resultado_indice.clip(region_ee)
         
         # --- CÁLCULO DE ESTADÍSTICAS ---
@@ -398,7 +398,7 @@ def indicadores_ambientales_zona(datos: ConsultaMapa):
         for y in range(max(inicio_serie,year-4),year+1):
             try:
                 im=obtener_imagen_por_año(y,region,datos.satelite)
-                ix=calcular_todos_los_indices(im,datos.indice,y).rename("v")
+                ix=calcular_todos_los_indices(im,datos.indice,y,datos.satelite).rename("v")
                 val=ix.reduceRegion(ee.Reducer.mean(),region,int(im.get("scale_m").getInfo() or 30),maxPixels=1e9,bestEffort=True).get("v").getInfo()
                 if val is not None: temporal.append(float(val))
             except Exception:
@@ -461,8 +461,8 @@ def comparar_indice_zona(datos: ConsultaMapa):
         geo = dict(datos.geometria)
         geo.pop("_anio_final", None)
         region = ee.Geometry(geo)
-        img_ini = calcular_todos_los_indices(obtener_imagen_por_año(anio_inicial, region, datos.satelite), datos.indice, anio_inicial)
-        img_fin = calcular_todos_los_indices(obtener_imagen_por_año(anio_final, region, datos.satelite), datos.indice, anio_final)
+        img_ini = calcular_todos_los_indices(obtener_imagen_por_año(anio_inicial, region, datos.satelite), datos.indice, anio_inicial, datos.satelite)
+        img_fin = calcular_todos_los_indices(obtener_imagen_por_año(anio_final, region, datos.satelite), datos.indice, anio_final, datos.satelite)
         cambio = img_fin.subtract(img_ini).rename("cambio").clip(region)
         if datos.indice in ["NDVI", "EVI", "SAVI", "MSAVI", "ARVI", "NDRE", "GCI"]:
             t1, t2, t3, t4 = -0.20, -0.05, 0.05, 0.20
@@ -534,7 +534,7 @@ def serie_temporal_zona(datos: ConsultaMapa):
         serie = []
         for year in years:
             base = obtener_imagen_por_año(year, region, datos.satelite)
-            idx = calcular_todos_los_indices(base, datos.indice, year).rename("indice").clip(region)
+            idx = calcular_todos_los_indices(base, datos.indice, year, datos.satelite).rename("indice").clip(region)
             st = idx.reduceRegion(
                 reducer=ee.Reducer.mean(), geometry=region,
                 scale=int(base.get('scale_m').getInfo() or 30), maxPixels=1e9, bestEffort=True
@@ -555,7 +555,7 @@ def descargar_mapa_png(datos: ConsultaMapa):
     try:
         region = ee.Geometry(datos.geometria)
         base = obtener_imagen_por_año(datos.anio, region, datos.satelite)
-        indice = calcular_todos_los_indices(base, datos.indice, datos.anio).clip(region)
+        indice = calcular_todos_los_indices(base, datos.indice, datos.anio, datos.satelite).clip(region)
         paleta, vmin, vmax = obtener_paleta_y_rangos(datos.indice)
         url = indice.getThumbURL({
             "region": region, "dimensions": 1800, "format": "png",
@@ -659,7 +659,7 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                 years_for_maps.append(int(datos.anio_final))
             for year in years_for_maps:
                 base_map = obtener_imagen_por_año(year, region, datos.satelite)
-                index_map = calcular_todos_los_indices(base_map, datos.indice, year).clip(region)
+                index_map = calcular_todos_los_indices(base_map, datos.indice, year, datos.satelite).clip(region)
                 thumb_url = index_map.getThumbURL({"region": region, "dimensions": 1400, "format": "png", "min": vmin, "max": vmax, "palette": paleta})
                 thumb_response = requests.get(thumb_url, timeout=90)
                 thumb_response.raise_for_status()
@@ -668,8 +668,8 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                 story.append(Spacer(1, 8))
             if len(years_for_maps) == 2:
                 ini, fin = years_for_maps
-                idx_ini = calcular_todos_los_indices(obtener_imagen_por_año(ini, region, datos.satelite), datos.indice, ini)
-                idx_fin = calcular_todos_los_indices(obtener_imagen_por_año(fin, region, datos.satelite), datos.indice, fin)
+                idx_ini = calcular_todos_los_indices(obtener_imagen_por_año(ini, region, datos.satelite), datos.indice, ini, datos.satelite)
+                idx_fin = calcular_todos_los_indices(obtener_imagen_por_año(fin, region, datos.satelite), datos.indice, fin, datos.satelite)
                 delta = idx_fin.subtract(idx_ini).rename("cambio").clip(region)
                 change_url = delta.getThumbURL({"region": region, "dimensions": 1400, "format": "png", "min": -0.3, "max": 0.3, "palette": ["#b91c1c", "#f8fafc", "#15803d"]})
                 change_response = requests.get(change_url, timeout=90)
