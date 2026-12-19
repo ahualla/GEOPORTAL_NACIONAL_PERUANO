@@ -389,7 +389,10 @@ def indicadores_ambientales_zona(datos: ConsultaMapa):
             npp=npp_col.first().multiply(0.0001).multiply(10000).reduceRegion(ee.Reducer.mean(),region,500,maxPixels=1e9,bestEffort=True).get("Npp").getInfo()
         # Métricas de estabilidad y estrés como proxies de la serie del índice seleccionado.
         temporal=[]
-        for y in range(max(1984,year-4),year+1):
+        sensor_key=(datos.satelite or "auto").strip().lower()
+        inicio_sensor={"landsat 5":1984,"landsat 7":1999,"landsat 8":2013,"landsat 9":2021,"sentinel 1":2014,"sentinel 2":2015,"sentinel 3":2016}
+        inicio_serie=inicio_sensor.get(sensor_key,1984)
+        for y in range(max(inicio_serie,year-4),year+1):
             try:
                 im=obtener_imagen_por_año(y,region,datos.satelite)
                 ix=calcular_todos_los_indices(im,datos.indice,y).rename("v")
@@ -401,14 +404,14 @@ def indicadores_ambientales_zona(datos: ConsultaMapa):
         stress=None
         resilience=None
         if temporal:
-            mean=sum(temporal)/len(temporal)
-            sd=(sum((x-mean)**2 for x in temporal)/len(temporal))**0.5
-            stability=max(0.0,1.0-(sd/(abs(mean)+1e-6)))
-            stress=max(0.0,min(1.0,1.0-((temporal[-1]+1)/2))) if datos.indice.upper() in ["NDVI","EVI","SAVI","MSAVI","ARVI","NDRE"] else None
             if len(temporal)>=3:
+                mean=sum(temporal)/len(temporal)
+                sd=(sum((x-mean)**2 for x in temporal)/len(temporal))**0.5
+                stability=max(0.0,1.0-(sd/(abs(mean)+1e-6)))
                 low=min(temporal)
                 span=max(temporal)-low
                 resilience=max(0.0,min(1.0,(temporal[-1]-low)/(span+1e-6))) if span > 1e-6 else 0.0
+            stress=max(0.0,min(1.0,1.0-((temporal[-1]+1)/2))) if datos.indice.upper() in ["NDVI","EVI","SAVI","MSAVI","ARVI","NDRE"] else None
         return {"status":"success","year":year,
             "temperature_c":round(float(temp),2) if temp is not None else None,
             "temperature_source":"ERA5-Land temperatura del aire a 2 m (promedio anual)",
@@ -418,7 +421,7 @@ def indicadores_ambientales_zona(datos: ConsultaMapa):
             "resilience_proxy":round(float(resilience),3) if resilience is not None else None,
             "vegetation_stress_proxy":round(float(stress),3) if stress is not None else None,
             "temporal_samples":len(temporal),
-            "definitions":{"stability":"1 - coeficiente de variación de las medias anuales de los últimos 5 años, acotado inferiormente a 0; proxy, no estabilidad ecológica integral.",
+            "definitions":{"stability":"1 - coeficiente de variación de al menos tres medias anuales válidas en una ventana máxima de cinco años, acotado inferiormente a 0; si hay menos de tres años se informa N/D.",
               "resilience":"posición relativa del último valor dentro del rango observado de la ventana de cinco años (0–1); proxy exploratorio, no resiliencia ecológica integral.",
               "stress":"proxy inverso del índice de vegetación normalizado; no sustituye mediciones fisiológicas.",
               "carbon":"NPP MODIS, productividad primaria neta anual convertida a kg C/ha/año; no es stock de carbono. Disponible desde 2001."}}
