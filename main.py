@@ -140,7 +140,8 @@ def obtener_imagen_por_año(año, region_ee, satelite="auto"):
         comp=col.map(mask_landsat).median()
         sr=comp.select(bands[:5],names[:5]).multiply(0.0000275).add(-0.2)
         thermal=comp.select(bands[5]).multiply(0.00341802).add(149.0).subtract(273.15).rename("THERMAL")
-        return sr.addBands(thermal).addBands(ee.Image.constant(0).rename("RED_EDGE")).set({"scene_count":count,"sensor":satelite,"scale_m":30})
+        cloud=float(col.aggregate_mean("CLOUD_COVER").getInfo() or -1)
+        return sr.addBands(thermal).addBands(ee.Image.constant(0).rename("RED_EDGE")).set({"scene_count":count,"sensor":satelite,"scale_m":30,"cloud_mean":cloud})
     if sensor=="sentinel 2":
         col=ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED").filterDate(start,end).filterBounds(region_ee).filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE",80))
         count=col.size().getInfo()
@@ -150,7 +151,8 @@ def obtener_imagen_por_año(año, region_ee, satelite="auto"):
             mask=scl.neq(3).And(scl.neq(8)).And(scl.neq(9)).And(scl.neq(10)).And(scl.neq(11)).And(scl.neq(0)).And(scl.neq(1))
             return img.updateMask(mask)
         comp=col.map(prep).median()
-        return comp.select(["B2","B3","B4","B5","B8","B11"],["BLUE","GREEN","RED","RED_EDGE","NIR","SWIR"]).multiply(0.0001).addBands(ee.Image.constant(0).rename("THERMAL")).set({"scene_count":count,"sensor":satelite,"scale_m":20})
+        cloud=float(col.aggregate_mean("CLOUDY_PIXEL_PERCENTAGE").getInfo() or -1)
+        return comp.select(["B2","B3","B4","B5","B8","B11"],["BLUE","GREEN","RED","RED_EDGE","NIR","SWIR"]).multiply(0.0001).addBands(ee.Image.constant(0).rename("THERMAL")).set({"scene_count":count,"sensor":satelite,"scale_m":20,"cloud_mean":cloud})
     if sensor=="sentinel 1":
         col=ee.ImageCollection("COPERNICUS/S1_GRD").filterDate(start,end).filterBounds(region_ee).filter(ee.Filter.eq("instrumentMode","IW")).filter(ee.Filter.listContains("transmitterReceiverPolarisation","VV")).filter(ee.Filter.listContains("transmitterReceiverPolarisation","VH"))
         count=col.size().getInfo()
@@ -158,7 +160,7 @@ def obtener_imagen_por_año(año, region_ee, satelite="auto"):
         comp=col.select(["VV","VH"]).median()
         vv=ee.Image.constant(10).pow(comp.select("VV").divide(10)).rename("VV")
         vh=ee.Image.constant(10).pow(comp.select("VH").divide(10)).rename("VH")
-        return vv.addBands(vh).set({"scene_count":count,"sensor":satelite,"scale_m":10})
+        return vv.addBands(vh).set({"scene_count":count,"sensor":satelite,"scale_m":10,"cloud_mean":-1})
     if sensor=="sentinel 3":
         col=ee.ImageCollection("COPERNICUS/S3/OLCI").filterDate(start,end).filterBounds(region_ee)
         count=col.size().getInfo()
@@ -167,7 +169,7 @@ def obtener_imagen_por_año(año, region_ee, satelite="auto"):
         bands=["Oa04_radiance","Oa06_radiance","Oa08_radiance","Oa11_radiance","Oa17_radiance"]
         factors=ee.Image([0.0115198,0.0123538,0.00876539,0.0088974,0.00876539])
         scaled=comp.select(bands).multiply(factors)
-        return scaled.rename(["BLUE","GREEN","RED","RED_EDGE","NIR"]).addBands(ee.Image.constant(0).rename("SWIR")).addBands(ee.Image.constant(0).rename("THERMAL")).set({"scene_count":count,"sensor":satelite,"scale_m":300,"radiance_product":True})
+        return scaled.rename(["BLUE","GREEN","RED","RED_EDGE","NIR"]).addBands(ee.Image.constant(0).rename("SWIR")).addBands(ee.Image.constant(0).rename("THERMAL")).set({"scene_count":count,"sensor":satelite,"scale_m":300,"radiance_product":True,"cloud_mean":-1})
     raise RuntimeError(f"Sensor no reconocido: {satelite}")
 
 
