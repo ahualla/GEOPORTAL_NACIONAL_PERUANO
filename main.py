@@ -70,7 +70,7 @@ except Exception as e:
 
 
 # --- MODELOS DE DATOS (Mapeo estricto y flexible frontend/backend) ---
-INDICES_SOPORTADOS = ["NDVI", "EVI", "SAVI", "GCI", "MSAVI", "ARVI", "NDRE", "NDWI", "MNDWI", "NDMI", "LSWI", "NDSI", "BAI", "BSI", "NBR", "VV", "VH", "VV_VH_RATIO", "RVI"]
+INDICES_SOPORTADOS = ["NDVI", "EVI", "SAVI", "GCI", "MSAVI", "ARVI", "NDRE", "NDWI", "MNDWI", "NDMI", "LSWI", "NDSI", "BAI", "BSI", "NBR", "NDBI", "LST", "VV", "VH", "VV_VH_RATIO", "RVI"]
 
 class ConsultaMapa(BaseModel):
     indice: str
@@ -198,6 +198,12 @@ def calcular_todos_los_indices(image, indice_nombre, año, sensor_override=None)
     blue=image.select("BLUE"); green=image.select("GREEN"); red=image.select("RED")
     nir=image.select("NIR"); swir=image.select("SWIR"); red_edge=image.select("RED_EDGE")
     if ind in ["VV","VH","VV_VH_RATIO","RVI"]: raise ValueError("Índice radar no compatible con sensor óptico.")
+    if ind=="LST":
+        if not sensor.startswith("landsat"): raise ValueError("LST requiere las bandas térmicas Landsat Collection 2 Level 2.")
+        return image.select("THERMAL").rename("LST")
+    if ind=="NDBI":
+        if sensor=="sentinel 3": raise ValueError("NDBI no está disponible para Sentinel-3 OLCI en esta configuración.")
+        return swir.subtract(nir).divide(swir.add(nir).max(1e-6)).rename("NDBI")
     if ind=="NDRE":
         if sensor in ["landsat 5","landsat 7","landsat 8","landsat 9"]: raise ValueError("NDRE requiere banda red-edge; selecciona Sentinel-2 o Sentinel-3.")
         return nir.subtract(red_edge).divide(nir.add(red_edge).max(1e-6)).rename(ind)
@@ -222,6 +228,10 @@ def obtener_paleta_y_rangos(indice_nombre):
         return ['#4a3319', '#8c6239', '#c69c6d', '#e6d594', '#b3e09b', '#78c679', "#25b904", '#238443', "#008A2A"], -0.05, 0.85
     elif ind in ["NDWI", "MNDWI", "NDMI", "LSWI"]:
         return ['#fcfaf2', '#d0f4de', '#a8ded9', '#43a2ca', '#0868ac', '#012a4a'], -0.15, 0.70
+    elif ind == "LST":
+        return ["#313695","#4575b4","#74add1","#abd9e9","#ffffbf","#fdae61","#f46d43","#a50026"], -10, 50
+    elif ind == "NDBI":
+        return ["#2166ac","#67a9cf","#f7f7f7","#f4a582","#b2182b"], -0.5, 0.5
     elif ind == "GCI":
         return ["#440154","#3b528b","#21918c","#5ec962","#fde725"], 0, 5
     elif ind in ["VV","VH"]:
@@ -322,7 +332,8 @@ def resumen_indices_zona(datos: ConsultaMapa):
         region=ee.Geometry(datos.geometria)
         image=obtener_imagen_por_año(datos.anio,region,datos.satelite)
         sensor=str(datos.satelite).lower()
-        candidates=["NDVI","EVI","SAVI","GCI","MSAVI","ARVI","NDWI","MNDWI","NDMI","LSWI","NDSI","BAI","BSI","NBR"]
+        candidates=["NDVI","EVI","SAVI","GCI","MSAVI","ARVI","NDWI","MNDWI","NDMI","LSWI","NDSI","BAI","BSI","NBR","NDBI"]
+        if sensor in ["landsat 5","landsat 7","landsat 8","landsat 9"]: candidates.append("LST")
         if sensor=="sentinel 2" or sensor=="sentinel 3": candidates.append("NDRE")
         if sensor=="sentinel 3": candidates=["NDVI","EVI","SAVI","GCI","MSAVI","ARVI","NDRE","NDWI"]
         if sensor=="sentinel 1": candidates=["VV","VH","VV_VH_RATIO","RVI"]
