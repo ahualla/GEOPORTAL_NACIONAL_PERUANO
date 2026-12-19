@@ -108,6 +108,8 @@ class DatosReportePDF(BaseModel):
     serie_temporal: list[Dict[str, Any]] = Field(default_factory=list)
     clasificacion: Dict[str, Any] = Field(default_factory=dict)
     graficos: Dict[str, str] = Field(default_factory=dict)
+    indicadores: Dict[str, Any] = Field(default_factory=dict)
+    indices: Dict[str, Any] = Field(default_factory=dict)
 
 
 # --- PROCESADORES SATELITALES ---
@@ -308,6 +310,7 @@ def resumen_indices_zona(datos: ConsultaMapa):
         sensor=str(datos.satelite).lower()
         candidates=["NDVI","EVI","SAVI","GCI","MSAVI","ARVI","NDWI","MNDWI","NDMI","LSWI","NDSI","BAI","BSI","NBR","CRI"]
         if sensor=="sentinel 2" or sensor=="sentinel 3": candidates.append("NDRE")
+        if sensor=="sentinel 3": candidates=["NDVI","EVI","SAVI","GCI","MSAVI","ARVI","NDRE","NDWI"]
         if sensor=="sentinel 1": candidates=["VV","VH","VV_VH_RATIO","RVI"]
         output={}
         scale=int(image.get("scale_m").getInfo() or 30)
@@ -332,12 +335,12 @@ def indicadores_ambientales_zona(datos: ConsultaMapa):
         region=ee.Geometry(datos.geometria)
         year=int(datos.anio)
         # Temperatura de superficie MODIS diurna (°C), producto compuesto 8 días.
-        lst=ee.ImageCollection("MODIS/061/MOD11A2").filterDate(f"{year}-01-01",f"{year+1}-01-01").filterBounds(region).select("LST_Day_1km")
-        lst_count=lst.size().getInfo()
+        # ERA5-Land monthly aggregate: temperatura del aire a 2 m (K -> °C), disponible para series históricas.
+        climate=ee.ImageCollection("ECMWF/ERA5_LAND/MONTHLY_AGGR").filterDate(f"{year}-01-01",f"{year+1}-01-01").filterBounds(region)
         temp=None
-        if lst_count:
-            temp_img=lst.mean().multiply(0.02).subtract(273.15)
-            temp=temp_img.reduceRegion(ee.Reducer.mean(),region,1000,maxPixels=1e9,bestEffort=True).get("LST_Day_1km").getInfo()
+        if climate.size().getInfo():
+            temp_img=climate.select("temperature_2m").mean().subtract(273.15)
+            temp=temp_img.reduceRegion(ee.Reducer.mean(),region,11000,maxPixels=1e9,bestEffort=True).get("temperature_2m").getInfo()
         # Precipitación CHIRPS: suma anual en mm.
         rain=ee.ImageCollection("UCSB-CHG/CHIRPS/DAILY").filterDate(f"{year}-01-01",f"{year+1}-01-01").filterBounds(region).select("precipitation")
         rain_count=rain.size().getInfo()
@@ -374,6 +377,7 @@ def indicadores_ambientales_zona(datos: ConsultaMapa):
                 resilience=(temporal[-1]-low)/(abs(mean-low)+1e-6)
         return {"status":"success","year":year,
             "temperature_c":round(float(temp),2) if temp is not None else None,
+            "temperature_source":"ERA5-Land temperatura del aire a 2 m (promedio anual)",
             "precipitation_mm":round(float(precip),1) if precip is not None else None,
             "npp_kg_c_ha_year":round(float(npp),1) if npp is not None else None,
             "stability_index":round(float(stability),3) if stability is not None else None,
@@ -383,7 +387,7 @@ def indicadores_ambientales_zona(datos: ConsultaMapa):
             "definitions":{"stability":"1 - coeficiente de variación de la media anual de los últimos 5 años; proxy, no estabilidad ecológica integral.",
               "resilience":"recuperación relativa respecto al mínimo de la ventana temporal; proxy exploratorio.",
               "stress":"proxy inverso del índice de vegetación normalizado; no sustituye mediciones fisiológicas.",
-              "carbon":"NPP MODIS, productividad primaria neta anual convertida a kg C/ha/año; no es stock de carbono."}}
+              "carbon":"NPP MODIS, productividad primaria neta anual convertida a kg C/ha/año; no es stock de carbono. Disponible desde 2001."}}
     except Exception as e:
         raise HTTPException(status_code=500,detail=str(e))
 
