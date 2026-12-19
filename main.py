@@ -340,7 +340,7 @@ def comparar_indice_zona(datos: ConsultaMapa):
             vals = [q.get("cambio_p10"), q.get("cambio_p25"), q.get("cambio_p75"), q.get("cambio_p90")]
             vals = [float(v) if v is not None else 0.0 for v in vals]
             t1, t2, t3, t4 = vals
-        clases = (ee.Image.constant(3).rename("clase")
+        clases = (ee.Image.constant(3).rename("clase").updateMask(cambio.mask())
             .where(cambio.lt(t1), 1)
             .where(cambio.gte(t1).And(cambio.lt(t2)), 2)
             .where(cambio.gte(t3).And(cambio.lt(t4)), 4)
@@ -354,7 +354,7 @@ def comparar_indice_zona(datos: ConsultaMapa):
         ).getInfo() or {}
         frecuencias = hist.get("clase", {})
         total = sum(float(v) for v in frecuencias.values()) or 1
-        porcentajes = {str(k): round(float(v) * 100 / total, 2) for k, v in frecuencias.items()}
+        porcentajes = {str(int(float(k))): round(float(v) * 100 / total, 2) for k, v in frecuencias.items()}
         return {
             "status": "success", "anio_inicial": anio_inicial, "anio_final": anio_final,
             "change_tile_url": cambio.getMapId({"min": -0.3, "max": 0.3, "palette": ["#b91c1c", "#f8fafc", "#15803d"]})["tile_fetcher"].url_format,
@@ -469,7 +469,35 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
         ct = Table(cr, colWidths=[260,240], repeatRows=1)
         ct.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#92400e")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("PADDING",(0,0),(-1,-1),4)]))
         story.append(ct)
-        story.append(Paragraph("4. Gráficos del análisis", sub))
+        story.append(Paragraph("4. Mapas del análisis", sub))
+        try:
+            region = ee.Geometry(datos.geometria)
+            paleta, vmin, vmax = obtener_paleta_y_rangos(datos.indice)
+            years_for_maps = [int(datos.anio)]
+            if datos.anio_final and int(datos.anio_final) != int(datos.anio):
+                years_for_maps.append(int(datos.anio_final))
+            for year in years_for_maps:
+                base_map = obtener_imagen_por_año(year, region)
+                index_map = calcular_todos_los_indices(base_map, datos.indice, year).clip(region)
+                thumb_url = index_map.getThumbURL({"region": region, "dimensions": 1400, "format": "png", "min": vmin, "max": vmax, "palette": paleta})
+                thumb_response = requests.get(thumb_url, timeout=90)
+                thumb_response.raise_for_status()
+                story.append(Paragraph(f"Mapa del índice {safe(datos.indice)} — {year}", normal))
+                story.append(ReportImage(io.BytesIO(thumb_response.content), width=500, height=230, kind="proportional"))
+                story.append(Spacer(1, 8))
+            if len(years_for_maps) == 2:
+                ini, fin = years_for_maps
+                idx_ini = calcular_todos_los_indices(obtener_imagen_por_año(ini, region), datos.indice, ini)
+                idx_fin = calcular_todos_los_indices(obtener_imagen_por_año(fin, region), datos.indice, fin)
+                delta = idx_fin.subtract(idx_ini).rename("cambio").clip(region)
+                change_url = delta.getThumbURL({"region": region, "dimensions": 1400, "format": "png", "min": -0.3, "max": 0.3, "palette": ["#b91c1c", "#f8fafc", "#15803d"]})
+                change_response = requests.get(change_url, timeout=90)
+                change_response.raise_for_status()
+                story.append(Paragraph(f"Mapa de diferencia {fin} menos {ini}", normal))
+                story.append(ReportImage(io.BytesIO(change_response.content), width=500, height=230, kind="proportional"))
+        except Exception as map_error:
+            story.append(Paragraph("No fue posible adjuntar las vistas cartográficas: " + safe(map_error), normal))
+        story.append(Paragraph("5. Gráficos del análisis", sub))
         for key, caption in [("linea","Serie temporal"),("histograma","Resumen estadístico"),("cobertura","Clasificación"),("distribucion","Distribución")]:
             raw = (datos.graficos or {}).get(key)
             if raw and "," in raw:
@@ -481,7 +509,7 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                     story.append(Spacer(1, 6))
                 except Exception:
                     story.append(Paragraph(f"{caption}: imagen no disponible.", normal))
-        story.append(Paragraph("5. Metodología y limitaciones", sub))
+        story.append(Paragraph("6. Metodología y limitaciones", sub))
         story.append(Paragraph("Los resultados corresponden a composiciones anuales de imágenes Landsat o Sentinel-2 según disponibilidad temporal, con máscaras de calidad y cálculo del índice espectral seleccionado. La comparación de cambio se calcula como valor del año final menos valor del año inicial. Las clases representan disminución, estabilidad y aumento del índice; no equivalen automáticamente a pérdida o ganancia de cobertura forestal para todos los índices.", normal))
         doc.build(story)
         buffer.seek(0)
