@@ -327,15 +327,23 @@ def resumen_indices_zona(datos: ConsultaMapa):
         if sensor=="sentinel 2" or sensor=="sentinel 3": candidates.append("NDRE")
         if sensor=="sentinel 3": candidates=["NDVI","EVI","SAVI","GCI","MSAVI","ARVI","NDRE","NDWI"]
         if sensor=="sentinel 1": candidates=["VV","VH","VV_VH_RATIO","RVI"]
-        output={}
         scale=int(image.get("scale_m").getInfo() or 30)
+        output={name: None for name in candidates}
+        band_images=[]
         for name in candidates:
             try:
-                idx=calcular_todos_los_indices(image,name,datos.anio).rename("v")
-                val=idx.reduceRegion(ee.Reducer.mean(),region,scale=scale,maxPixels=1e9,bestEffort=True).get("v").getInfo()
-                output[name]=round(float(val),5) if val is not None else None
-            except Exception as ex:
-                output[name]=None
+                band_images.append(calcular_todos_los_indices(image,name,datos.anio,datos.satelite).rename(name))
+            except Exception:
+                continue
+        if band_images:
+            stack=ee.Image.cat(band_images)
+            stats=stack.reduceRegion(
+                reducer=ee.Reducer.mean(), geometry=region, scale=scale,
+                maxPixels=1e9, bestEffort=True, tileScale=4
+            ).getInfo() or {}
+            for name in candidates:
+                value=stats.get(name)
+                output[name]=round(float(value),5) if value is not None else None
         return {"status":"success","sensor":datos.satelite,"year":datos.anio,"indices":output,
                 "valid_indices":sum(v is not None for v in output.values()),
                 "note":"Sentinel-3 OLCI usa radiancia TOA; sus índices son proxies espectrales y no son directamente comparables con reflectancia de superficie." if sensor=="sentinel 3" else ""}
