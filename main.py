@@ -132,7 +132,7 @@ def obtener_imagen_por_año(año, region_ee):
         def preparar_sentinel(image):
             scl = image.select("SCL")
             mask = (scl.neq(3).And(scl.neq(8)).And(scl.neq(9))
-                    .And(scl.neq(10)).And(scl.neq(11)))
+                    .And(scl.neq(10)).And(scl.neq(11)).And(scl.neq(0)).And(scl.neq(1)))
             return image.updateMask(mask)
         comp = coleccion.map(preparar_sentinel).median()
         return (comp.select(["B2", "B3", "B4", "B5", "B8", "B11"],
@@ -191,7 +191,7 @@ def calcular_todos_los_indices(image, indice_nombre, año):
     elif ind == "MNDWI": return image.normalizedDifference(['GREEN', 'SWIR']).rename('MNDWI')
     elif ind in ["NDMI", "LSWI"]: return image.normalizedDifference(['NIR', 'SWIR']).rename(ind)
     elif ind == "NDSI": return image.normalizedDifference(['GREEN', 'SWIR']).rename('NDSI')
-    elif ind == "BAI": return image.expression('(SWIR / RED) - 1', {'SWIR': swir, 'RED': red}).rename('BAI')
+    elif ind == "BAI": return image.expression('1 / (((0.1 - RED) ** 2) + ((0.06 - NIR) ** 2))', {'RED': red, 'NIR': nir}).rename('BAI')
     elif ind == "BSI": return image.expression('((SWIR + RED) - (NIR + BLUE)) / ((SWIR + RED) + (NIR + BLUE))', {'SWIR': swir, 'RED': red, 'NIR': nir, 'BLUE': blue}).rename('BSI')
     elif ind == "NBR": return image.normalizedDifference(['NIR', 'SWIR']).rename('NBR')
     elif ind == "CRI": return image.expression('(SWIR / GREEN) - 1', {'SWIR': swir, 'GREEN': green}).rename('CRI')
@@ -207,6 +207,8 @@ def obtener_paleta_y_rangos(indice_nombre):
         return ['#fcfaf2', '#d0f4de', '#a8ded9', '#43a2ca', '#0868ac', '#012a4a'], -0.15, 0.70
     elif ind == "NDSI":
         return ['#ffffff', '#e0f7fa', '#80deea', '#00b4d8', '#003049'], 0.15, 0.90
+    elif ind == "BAI":
+        return ['#ffffcc', '#fed976', '#fd8d3c', '#e31a1c', '#800026'], 0, 1000
     elif ind == "BSI":
         return ['#005f73', '#94d2bd', '#e9d8a6', '#ee9b00', '#ca6702', '#9b2226'], -0.20, 0.50
     else:
@@ -238,7 +240,7 @@ def procesar_mapa_zona(datos: ConsultaMapa):
                 .combine(ee.Reducer.percentile([25, 50, 75]), sharedInputs=True)
                 .combine(ee.Reducer.count(), sharedInputs=True)),
             geometry=region_ee,
-            scale=30,
+            scale=20 if datos.anio >= 2015 else 30,
             maxPixels=1e9,
             bestEffort=True
         ).getInfo()
@@ -294,7 +296,7 @@ def descargar_tiff_zona(datos: ConsultaMapa):
         resultado_indice = calcular_todos_los_indices(imagen_base, datos.indice, datos.anio)
         resultado_recortado = resultado_indice.clip(region_ee)
         
-        scale = 10 if datos.anio >= 2015 else 30
+        scale = 20 if datos.anio >= 2015 else 30
         url_descarga = resultado_recortado.getDownloadURL({
             'scale': scale,
             'crs': 'EPSG:4326',
