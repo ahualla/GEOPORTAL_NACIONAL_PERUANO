@@ -70,7 +70,7 @@ except Exception as e:
 
 
 # --- MODELOS DE DATOS (Mapeo estricto y flexible frontend/backend) ---
-INDICES_SOPORTADOS = ["NDVI", "EVI", "SAVI", "GCI", "MSAVI", "ARVI", "NDRE", "NDWI", "MNDWI", "NDMI", "LSWI", "NDSI", "BAI", "BSI", "NBR", "CRI", "VV", "VH", "VV_VH_RATIO", "RVI"]
+INDICES_SOPORTADOS = ["NDVI", "EVI", "SAVI", "GCI", "MSAVI", "ARVI", "NDRE", "NDWI", "MNDWI", "NDMI", "LSWI", "NDSI", "BAI", "BSI", "NBR", "NDBI", "LST", "VV", "VH", "VV_VH_RATIO", "RVI"]
 
 class ConsultaMapa(BaseModel):
     indice: str
@@ -115,12 +115,24 @@ class DatosReportePDF(BaseModel):
 # --- PROCESADORES SATELITALES ---
 
 def obtener_imagen_por_año(año, region_ee, satelite="auto"):
-    """Composición anual por misión con metadatos de resolución."""
+    """Composición anual por misión; valida la ventana temporal antes de consultar GEE."""
     if not GEE_CONECTADO:
         raise RuntimeError("Google Earth Engine no está autenticado.")
-    sensor=(satelite or "auto").strip().lower()
-    if sensor=="auto":
-        sensor="landsat 5" if año<=1998 else ("landsat 7" if año<=2012 else ("landsat 8" if año<=2020 else "landsat 9"))
+    año = int(año)
+    sensor = (satelite or "auto").strip().lower()
+    if sensor == "auto":
+        sensor = "landsat 5" if año <= 1998 else ("landsat 7" if año <= 2012 else ("landsat 8" if año <= 2020 else "landsat 9"))
+    ventanas = {
+        "landsat 5": (1984, 2011), "landsat 7": (1999, 2024),
+        "landsat 8": (2013, 2026), "landsat 9": (2021, 2026),
+        "sentinel 1": (2014, 2026), "sentinel 2": (2015, 2026),
+        "sentinel 3": (2016, 2026)
+    }
+    if sensor not in ventanas:
+        raise ValueError(f"Sensor no reconocido: {satelite}")
+    minimo, maximo = ventanas[sensor]
+    if año < minimo or año > maximo:
+        raise ValueError(f"{satelite} no tiene cobertura operativa para {año}. Rango admitido: {minimo}–{maximo}.")
     start,end=f"{año}-01-01",f"{año+1}-01-01"
     def mask_landsat(img):
         qa=img.select("QA_PIXEL")
@@ -173,9 +185,9 @@ def obtener_imagen_por_año(año, region_ee, satelite="auto"):
     raise RuntimeError(f"Sensor no reconocido: {satelite}")
 
 
-def calcular_todos_los_indices(image, indice_nombre, año):
+def calcular_todos_los_indices(image, indice_nombre, año, sensor_override=None):
     ind=indice_nombre.upper()
-    sensor=str(image.get("sensor").getInfo() or "").lower()
+    sensor=(sensor_override or str(image.get("sensor").getInfo() or "")).lower()
     if sensor=="sentinel 1":
         vv=image.select("VV"); vh=image.select("VH")
         if ind=="VV": return vv.log10().multiply(10).rename("VV")
@@ -186,6 +198,12 @@ def calcular_todos_los_indices(image, indice_nombre, año):
     blue=image.select("BLUE"); green=image.select("GREEN"); red=image.select("RED")
     nir=image.select("NIR"); swir=image.select("SWIR"); red_edge=image.select("RED_EDGE")
     if ind in ["VV","VH","VV_VH_RATIO","RVI"]: raise ValueError("Índice radar no compatible con sensor óptico.")
+    if ind=="LST":
+        if not sensor.startswith("landsat"): raise ValueError("LST requiere las bandas térmicas Landsat Collection 2 Level 2.")
+        return image.select("THERMAL").rename("LST")
+    if ind=="NDBI":
+        if sensor=="sentinel 3": raise ValueError("NDBI no está disponible para Sentinel-3 OLCI en esta configuración.")
+        return swir.subtract(nir).divide(swir.add(nir).max(1e-6)).rename("NDBI")
     if ind=="NDRE":
         if sensor in ["landsat 5","landsat 7","landsat 8","landsat 9"]: raise ValueError("NDRE requiere banda red-edge; selecciona Sentinel-2 o Sentinel-3.")
         return nir.subtract(red_edge).divide(nir.add(red_edge).max(1e-6)).rename(ind)
@@ -202,7 +220,6 @@ def calcular_todos_los_indices(image, indice_nombre, año):
     if ind=="BAI":
         d=red.subtract(0.1).pow(2).add(nir.subtract(0.06).pow(2))
         return ee.Image.constant(1).divide(d.max(1e-6)).rename(ind)
-    if ind=="CRI": return swir.divide(green.max(1e-6)).subtract(1).rename(ind)
     raise ValueError(f"Índice no implementado: {ind}")
 
 def obtener_paleta_y_rangos(indice_nombre):
@@ -211,6 +228,10 @@ def obtener_paleta_y_rangos(indice_nombre):
         return ['#4a3319', '#8c6239', '#c69c6d', '#e6d594', '#b3e09b', '#78c679', "#25b904", '#238443', "#008A2A"], -0.05, 0.85
     elif ind in ["NDWI", "MNDWI", "NDMI", "LSWI"]:
         return ['#fcfaf2', '#d0f4de', '#a8ded9', '#43a2ca', '#0868ac', '#012a4a'], -0.15, 0.70
+    elif ind == "LST":
+        return ["#313695","#4575b4","#74add1","#abd9e9","#ffffbf","#fdae61","#f46d43","#a50026"], -10, 50
+    elif ind == "NDBI":
+        return ["#2166ac","#67a9cf","#f7f7f7","#f4a582","#b2182b"], -0.5, 0.5
     elif ind == "GCI":
         return ["#440154","#3b528b","#21918c","#5ec962","#fde725"], 0, 5
     elif ind in ["VV","VH"]:
@@ -241,7 +262,7 @@ def procesar_mapa_zona(datos: ConsultaMapa):
     try:
         region_ee = ee.Geometry(datos.geometria)
         imagen_base = obtener_imagen_por_año(datos.anio, region_ee, datos.satelite)
-        resultado_indice = calcular_todos_los_indices(imagen_base, datos.indice, datos.anio)
+        resultado_indice = calcular_todos_los_indices(imagen_base, datos.indice, datos.anio, datos.satelite)
         resultado_recortado = resultado_indice.clip(region_ee)
         
         # --- CÁLCULO DE ESTADÍSTICAS ---
@@ -256,27 +277,30 @@ def procesar_mapa_zona(datos: ConsultaMapa):
             geometry=region_ee,
             scale=int(imagen_base.get('scale_m').getInfo() or 30),
             maxPixels=1e9,
-            bestEffort=True
+            bestEffort=True,
+            tileScale=4
         ).getInfo()
         
         if not stats:
             stats = {}
             
         nombre_banda = datos.indice.upper()
-        valor_promedio = stats.get(f"{nombre_banda}_mean", 0.0)
-        valor_maximo = stats.get(f"{nombre_banda}_max", 0.0)
-        valor_minimo = stats.get(f"{nombre_banda}_min", 0.0)
+        valor_promedio = stats.get(f"{nombre_banda}_mean")
+        valor_maximo = stats.get(f"{nombre_banda}_max")
+        valor_minimo = stats.get(f"{nombre_banda}_min")
         valor_mediana = stats.get(f"{nombre_banda}_p50")
         valor_p25 = stats.get(f"{nombre_banda}_p25")
         valor_p75 = stats.get(f"{nombre_banda}_p75")
         valor_std = stats.get(f"{nombre_banda}_stdDev")
         pixeles = stats.get(f"{nombre_banda}_count", 0)
         escenas = imagen_base.get("scene_count").getInfo()
+        cloud_raw = imagen_base.get("cloud_mean").getInfo()
+        cloud_pct = round(float(cloud_raw), 1) if cloud_raw is not None and float(cloud_raw) >= 0 else None
         
         # Ajuste preventivo frente a nulos
-        valor_promedio = 0.0 if valor_promedio is None else valor_promedio
-        valor_maximo = 0.0 if valor_maximo is None else valor_maximo
-        valor_minimo = 0.0 if valor_minimo is None else valor_minimo
+        valor_promedio = float(valor_promedio) if valor_promedio is not None else None
+        valor_maximo = float(valor_maximo) if valor_maximo is not None else None
+        valor_minimo = float(valor_minimo) if valor_minimo is not None else None
 
         paleta, min_val, max_val = obtener_paleta_y_rangos(datos.indice)
         map_id_dict = resultado_recortado.getMapId({'min': min_val, 'max': max_val, 'palette': paleta})
@@ -288,16 +312,16 @@ def procesar_mapa_zona(datos: ConsultaMapa):
             "año": datos.anio,
             "tile_url": map_id_dict['tile_fetcher'].url_format,
             "area_km2": round(area_calculada, 2),
-            "val_prom": round(valor_promedio, 3),
-            "val_max": round(valor_maximo, 3),
-            "val_min": round(valor_minimo, 3),
+            "val_prom": round(valor_promedio, 3) if valor_promedio is not None else None,
+            "val_max": round(valor_maximo, 3) if valor_maximo is not None else None,
+            "val_min": round(valor_minimo, 3) if valor_minimo is not None else None,
             "val_median": round(valor_mediana, 3) if valor_mediana is not None else None,
             "val_p25": round(valor_p25, 3) if valor_p25 is not None else None,
             "val_p75": round(valor_p75, 3) if valor_p75 is not None else None,
             "val_std": round(valor_std, 3) if valor_std is not None else None,
             "pixel_count": int(pixeles or 0),
             "scene_count": int(escenas or 0),
-            "cloud_pct": round(float(imagen_base.get("cloud_mean").getInfo()),1) if imagen_base.get("cloud_mean").getInfo() is not None and float(imagen_base.get("cloud_mean").getInfo()) >= 0 else None
+            "cloud_pct": cloud_pct
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -311,19 +335,28 @@ def resumen_indices_zona(datos: ConsultaMapa):
         region=ee.Geometry(datos.geometria)
         image=obtener_imagen_por_año(datos.anio,region,datos.satelite)
         sensor=str(datos.satelite).lower()
-        candidates=["NDVI","EVI","SAVI","GCI","MSAVI","ARVI","NDWI","MNDWI","NDMI","LSWI","NDSI","BAI","BSI","NBR","CRI"]
+        candidates=["NDVI","EVI","SAVI","GCI","MSAVI","ARVI","NDWI","MNDWI","NDMI","LSWI","NDSI","BAI","BSI","NBR","NDBI"]
+        if sensor in ["landsat 5","landsat 7","landsat 8","landsat 9"]: candidates.append("LST")
         if sensor=="sentinel 2" or sensor=="sentinel 3": candidates.append("NDRE")
         if sensor=="sentinel 3": candidates=["NDVI","EVI","SAVI","GCI","MSAVI","ARVI","NDRE","NDWI"]
         if sensor=="sentinel 1": candidates=["VV","VH","VV_VH_RATIO","RVI"]
-        output={}
         scale=int(image.get("scale_m").getInfo() or 30)
+        output={name: None for name in candidates}
+        band_images=[]
         for name in candidates:
             try:
-                idx=calcular_todos_los_indices(image,name,datos.anio).rename("v")
-                val=idx.reduceRegion(ee.Reducer.mean(),region,scale=scale,maxPixels=1e9,bestEffort=True).get("v").getInfo()
-                output[name]=round(float(val),5) if val is not None else None
-            except Exception as ex:
-                output[name]=None
+                band_images.append(calcular_todos_los_indices(image,name,datos.anio,datos.satelite).rename(name))
+            except Exception:
+                continue
+        if band_images:
+            stack=ee.Image.cat(band_images)
+            stats=stack.reduceRegion(
+                reducer=ee.Reducer.mean(), geometry=region, scale=scale,
+                maxPixels=1e9, bestEffort=True, tileScale=4
+            ).getInfo() or {}
+            for name in candidates:
+                value=stats.get(name)
+                output[name]=round(float(value),5) if value is not None else None
         return {"status":"success","sensor":datos.satelite,"year":datos.anio,"indices":output,
                 "valid_indices":sum(v is not None for v in output.values()),
                 "note":"Sentinel-3 OLCI usa radiancia TOA; sus índices son proxies espectrales y no son directamente comparables con reflectancia de superficie." if sensor=="sentinel 3" else ""}
@@ -359,10 +392,13 @@ def indicadores_ambientales_zona(datos: ConsultaMapa):
             npp=npp_col.first().multiply(0.0001).multiply(10000).reduceRegion(ee.Reducer.mean(),region,500,maxPixels=1e9,bestEffort=True).get("Npp").getInfo()
         # Métricas de estabilidad y estrés como proxies de la serie del índice seleccionado.
         temporal=[]
-        for y in range(max(1984,year-4),year+1):
+        sensor_key=(datos.satelite or "auto").strip().lower()
+        inicio_sensor={"landsat 5":1984,"landsat 7":1999,"landsat 8":2013,"landsat 9":2021,"sentinel 1":2014,"sentinel 2":2015,"sentinel 3":2016}
+        inicio_serie=inicio_sensor.get(sensor_key,1984)
+        for y in range(max(inicio_serie,year-4),year+1):
             try:
                 im=obtener_imagen_por_año(y,region,datos.satelite)
-                ix=calcular_todos_los_indices(im,datos.indice,y).rename("v")
+                ix=calcular_todos_los_indices(im,datos.indice,y,datos.satelite).rename("v")
                 val=ix.reduceRegion(ee.Reducer.mean(),region,int(im.get("scale_m").getInfo() or 30),maxPixels=1e9,bestEffort=True).get("v").getInfo()
                 if val is not None: temporal.append(float(val))
             except Exception:
@@ -371,13 +407,14 @@ def indicadores_ambientales_zona(datos: ConsultaMapa):
         stress=None
         resilience=None
         if temporal:
-            mean=sum(temporal)/len(temporal)
-            sd=(sum((x-mean)**2 for x in temporal)/len(temporal))**0.5
-            stability=max(0.0,1.0-(sd/(abs(mean)+1e-6)))
-            stress=max(0.0,min(1.0,1.0-((temporal[-1]+1)/2))) if datos.indice.upper() in ["NDVI","EVI","SAVI","MSAVI","ARVI","NDRE"] else None
             if len(temporal)>=3:
+                mean=sum(temporal)/len(temporal)
+                sd=(sum((x-mean)**2 for x in temporal)/len(temporal))**0.5
+                stability=max(0.0,1.0-(sd/(abs(mean)+1e-6)))
                 low=min(temporal)
-                resilience=(temporal[-1]-low)/(abs(mean-low)+1e-6)
+                span=max(temporal)-low
+                resilience=max(0.0,min(1.0,(temporal[-1]-low)/(span+1e-6))) if span > 1e-6 else 0.0
+            stress=max(0.0,min(1.0,1.0-((temporal[-1]+1)/2))) if datos.indice.upper() in ["NDVI","EVI","SAVI","MSAVI","ARVI","NDRE"] else None
         return {"status":"success","year":year,
             "temperature_c":round(float(temp),2) if temp is not None else None,
             "temperature_source":"ERA5-Land temperatura del aire a 2 m (promedio anual)",
@@ -387,8 +424,8 @@ def indicadores_ambientales_zona(datos: ConsultaMapa):
             "resilience_proxy":round(float(resilience),3) if resilience is not None else None,
             "vegetation_stress_proxy":round(float(stress),3) if stress is not None else None,
             "temporal_samples":len(temporal),
-            "definitions":{"stability":"1 - coeficiente de variación de la media anual de los últimos 5 años; proxy, no estabilidad ecológica integral.",
-              "resilience":"recuperación relativa respecto al mínimo de la ventana temporal; proxy exploratorio.",
+            "definitions":{"stability":"1 - coeficiente de variación de al menos tres medias anuales válidas en una ventana máxima de cinco años, acotado inferiormente a 0; si hay menos de tres años se informa N/D.",
+              "resilience":"posición relativa del último valor dentro del rango observado de la ventana de cinco años (0–1); proxy exploratorio, no resiliencia ecológica integral.",
               "stress":"proxy inverso del índice de vegetación normalizado; no sustituye mediciones fisiológicas.",
               "carbon":"NPP MODIS, productividad primaria neta anual convertida a kg C/ha/año; no es stock de carbono. Disponible desde 2001."}}
     except Exception as e:
@@ -400,7 +437,7 @@ def descargar_tiff_zona(datos: ConsultaMapa):
     try:
         region_ee = ee.Geometry(datos.geometria)
         imagen_base = obtener_imagen_por_año(datos.anio, region_ee, datos.satelite)
-        resultado_indice = calcular_todos_los_indices(imagen_base, datos.indice, datos.anio)
+        resultado_indice = calcular_todos_los_indices(imagen_base, datos.indice, datos.anio, datos.satelite)
         resultado_recortado = resultado_indice.clip(region_ee)
         
         scale = int(imagen_base.get('scale_m').getInfo() or 30)
@@ -424,8 +461,8 @@ def comparar_indice_zona(datos: ConsultaMapa):
         geo = dict(datos.geometria)
         geo.pop("_anio_final", None)
         region = ee.Geometry(geo)
-        img_ini = calcular_todos_los_indices(obtener_imagen_por_año(anio_inicial, region, datos.satelite), datos.indice, anio_inicial)
-        img_fin = calcular_todos_los_indices(obtener_imagen_por_año(anio_final, region, datos.satelite), datos.indice, anio_final)
+        img_ini = calcular_todos_los_indices(obtener_imagen_por_año(anio_inicial, region, datos.satelite), datos.indice, anio_inicial, datos.satelite)
+        img_fin = calcular_todos_los_indices(obtener_imagen_por_año(anio_final, region, datos.satelite), datos.indice, anio_final, datos.satelite)
         cambio = img_fin.subtract(img_ini).rename("cambio").clip(region)
         if datos.indice in ["NDVI", "EVI", "SAVI", "MSAVI", "ARVI", "NDRE", "GCI"]:
             t1, t2, t3, t4 = -0.20, -0.05, 0.05, 0.20
@@ -456,12 +493,26 @@ def comparar_indice_zona(datos: ConsultaMapa):
         total = sum(areas.values()) or 1
         porcentajes = {k: round(v * 100 / total, 2) for k, v in areas.items()}
         areas_km2 = {k: round(v / 1e6, 3) for k, v in areas.items()}
+        vis_stats = cambio.reduceRegion(
+            reducer=ee.Reducer.percentile([2, 98]), geometry=region,
+            scale=int(img_fin.get("scale_m").getInfo() or 30),
+            maxPixels=1e9, bestEffort=True, tileScale=4
+        ).getInfo() or {}
+        vis_min = vis_stats.get("cambio_p2")
+        vis_max = vis_stats.get("cambio_p98")
+        vis_min = float(vis_min) if vis_min is not None else -0.3
+        vis_max = float(vis_max) if vis_max is not None else 0.3
+        if vis_max - vis_min < 1e-6:
+            vis_min -= 0.01
+            vis_max += 0.01
+        change_tile = cambio.getMapId({"min": vis_min, "max": vis_max, "palette": ["#b91c1c", "#f8fafc", "#15803d"]})["tile_fetcher"].url_format
         return {
             "status": "success", "anio_inicial": anio_inicial, "anio_final": anio_final,
-            "change_tile_url": cambio.getMapId({"min": -0.3, "max": 0.3, "palette": ["#b91c1c", "#f8fafc", "#15803d"]})["tile_fetcher"].url_format,
+            "change_tile_url": change_tile, "change_min": vis_min, "change_max": vis_max,
             "classification_tile_url": tile, "class_percentages": porcentajes, "class_area_km2": areas_km2,
             "thresholds": [t1, t2, t3, t4],
-            "class_labels": ["Disminución fuerte", "Disminución moderada", "Sin cambio", "Aumento moderado", "Aumento fuerte"]
+            "class_labels": ["Disminución fuerte", "Disminución moderada", "Sin cambio", "Aumento moderado", "Aumento fuerte"],
+            "class_colors": ["#b91c1c", "#f97316", "#fde68a", "#84cc16", "#15803d"]
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -483,7 +534,7 @@ def serie_temporal_zona(datos: ConsultaMapa):
         serie = []
         for year in years:
             base = obtener_imagen_por_año(year, region, datos.satelite)
-            idx = calcular_todos_los_indices(base, datos.indice, year).rename("indice").clip(region)
+            idx = calcular_todos_los_indices(base, datos.indice, year, datos.satelite).rename("indice").clip(region)
             st = idx.reduceRegion(
                 reducer=ee.Reducer.mean(), geometry=region,
                 scale=int(base.get('scale_m').getInfo() or 30), maxPixels=1e9, bestEffort=True
@@ -504,7 +555,7 @@ def descargar_mapa_png(datos: ConsultaMapa):
     try:
         region = ee.Geometry(datos.geometria)
         base = obtener_imagen_por_año(datos.anio, region, datos.satelite)
-        indice = calcular_todos_los_indices(base, datos.indice, datos.anio).clip(region)
+        indice = calcular_todos_los_indices(base, datos.indice, datos.anio, datos.satelite).clip(region)
         paleta, vmin, vmax = obtener_paleta_y_rangos(datos.indice)
         url = indice.getThumbURL({
             "region": region, "dimensions": 1800, "format": "png",
@@ -608,7 +659,7 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                 years_for_maps.append(int(datos.anio_final))
             for year in years_for_maps:
                 base_map = obtener_imagen_por_año(year, region, datos.satelite)
-                index_map = calcular_todos_los_indices(base_map, datos.indice, year).clip(region)
+                index_map = calcular_todos_los_indices(base_map, datos.indice, year, datos.satelite).clip(region)
                 thumb_url = index_map.getThumbURL({"region": region, "dimensions": 1400, "format": "png", "min": vmin, "max": vmax, "palette": paleta})
                 thumb_response = requests.get(thumb_url, timeout=90)
                 thumb_response.raise_for_status()
@@ -617,8 +668,8 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                 story.append(Spacer(1, 8))
             if len(years_for_maps) == 2:
                 ini, fin = years_for_maps
-                idx_ini = calcular_todos_los_indices(obtener_imagen_por_año(ini, region, datos.satelite), datos.indice, ini)
-                idx_fin = calcular_todos_los_indices(obtener_imagen_por_año(fin, region, datos.satelite), datos.indice, fin)
+                idx_ini = calcular_todos_los_indices(obtener_imagen_por_año(ini, region, datos.satelite), datos.indice, ini, datos.satelite)
+                idx_fin = calcular_todos_los_indices(obtener_imagen_por_año(fin, region, datos.satelite), datos.indice, fin, datos.satelite)
                 delta = idx_fin.subtract(idx_ini).rename("cambio").clip(region)
                 change_url = delta.getThumbURL({"region": region, "dimensions": 1400, "format": "png", "min": -0.3, "max": 0.3, "palette": ["#b91c1c", "#f8fafc", "#15803d"]})
                 change_response = requests.get(change_url, timeout=90)
@@ -668,7 +719,10 @@ def descargar_shp_data(datos: DatosReportePDF):
             filename='Geoportal_Export'
         )
         
-        respuesta_gee = requests.get(url_shp_gee, timeout=30)
+        respuesta_gee = requests.get(url_shp_gee, timeout=90)
+        respuesta_gee.raise_for_status()
+        if not respuesta_gee.content.startswith(b"PK"):
+            raise RuntimeError("Google Earth Engine no devolvió un ZIP SHP válido.")
         buffer_zip = io.BytesIO(respuesta_gee.content)
         buffer_zip.seek(0)
         
