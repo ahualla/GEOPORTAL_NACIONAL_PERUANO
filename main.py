@@ -191,7 +191,9 @@ def calcular_todos_los_indices(image, indice_nombre, año):
     elif ind == "MNDWI": return image.normalizedDifference(['GREEN', 'SWIR']).rename('MNDWI')
     elif ind in ["NDMI", "LSWI"]: return image.normalizedDifference(['NIR', 'SWIR']).rename(ind)
     elif ind == "NDSI": return image.normalizedDifference(['GREEN', 'SWIR']).rename('NDSI')
-    elif ind == "BAI": return image.expression('1 / (((0.1 - RED) ** 2) + ((0.06 - NIR) ** 2))', {'RED': red, 'NIR': nir}).rename('BAI')
+    elif ind == "BAI":
+        distancia = red.subtract(0.1).pow(2).add(nir.subtract(0.06).pow(2))
+        return ee.Image.constant(1).divide(distancia).rename("BAI")
     elif ind == "BSI": return image.expression('((SWIR + RED) - (NIR + BLUE)) / ((SWIR + RED) + (NIR + BLUE))', {'SWIR': swir, 'RED': red, 'NIR': nir, 'BLUE': blue}).rename('BSI')
     elif ind == "NBR": return image.normalizedDifference(['NIR', 'SWIR']).rename('NBR')
     elif ind == "CRI": return image.expression('(SWIR / GREEN) - 1', {'SWIR': swir, 'GREEN': green}).rename('CRI')
