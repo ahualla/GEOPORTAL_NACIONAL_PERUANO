@@ -277,7 +277,8 @@ def procesar_mapa_zona(datos: ConsultaMapa):
             geometry=region_ee,
             scale=int(imagen_base.get('scale_m').getInfo() or 30),
             maxPixels=1e9,
-            bestEffort=True
+            bestEffort=True,
+            tileScale=4
         ).getInfo()
         
         if not stats:
@@ -293,6 +294,8 @@ def procesar_mapa_zona(datos: ConsultaMapa):
         valor_std = stats.get(f"{nombre_banda}_stdDev")
         pixeles = stats.get(f"{nombre_banda}_count", 0)
         escenas = imagen_base.get("scene_count").getInfo()
+        cloud_raw = imagen_base.get("cloud_mean").getInfo()
+        cloud_pct = round(float(cloud_raw), 1) if cloud_raw is not None and float(cloud_raw) >= 0 else None
         
         # Ajuste preventivo frente a nulos
         valor_promedio = float(valor_promedio) if valor_promedio is not None else None
@@ -318,7 +321,7 @@ def procesar_mapa_zona(datos: ConsultaMapa):
             "val_std": round(valor_std, 3) if valor_std is not None else None,
             "pixel_count": int(pixeles or 0),
             "scene_count": int(escenas or 0),
-            "cloud_pct": round(float(imagen_base.get("cloud_mean").getInfo()),1) if imagen_base.get("cloud_mean").getInfo() is not None and float(imagen_base.get("cloud_mean").getInfo()) >= 0 else None
+            "cloud_pct": cloud_pct
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
