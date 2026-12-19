@@ -48,17 +48,22 @@ try:
             key_data=json.dumps(info_credenciales)
         )
         ee.Initialize(credentials, project='ee-tesistambopata1')
+        GEE_CONECTADO = True
         print("✔ GEE conectado en producción.")
     else:
         ruta_json_local = "ee-tesistambopata1-ecf622e54bef.json" 
         if os.path.exists(ruta_json_local):
             credentials = ee.ServiceAccountCredentials.from_json_keyfile(ruta_json_local)
             ee.Initialize(credentials, project='ee-tesistambopata1')
+            GEE_CONECTADO = True
             print(f"✔ GEE conectado localmente usando: {ruta_json_local}")
         else:
             ee.Initialize(project='ee-tesistambopata1')
+            GEE_CONECTADO = True
             print("✔ GEE conectado.")
 except Exception as e:
+    GEE_ERROR = str(e)
+    GEE_CONECTADO = False
     print("❌ Error de conexión con Earth Engine:", str(e))
 
 
