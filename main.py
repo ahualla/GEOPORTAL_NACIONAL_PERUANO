@@ -14,7 +14,7 @@ import requests
 
 # --- VERIFICACIÓN Y CARGA DE REPORTLAB ---
 try:
-    from reportlab.lib.pagesizes import letter
+    from reportlab.lib.pagesizes import A4
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether, Image as ReportImage
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib import colors
@@ -521,13 +521,13 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
         raise HTTPException(status_code=500, detail="ReportLab no disponible.")
     try:
         buffer = io.BytesIO()
-        doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=34, leftMargin=34, topMargin=34, bottomMargin=34)
+        doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=38, leftMargin=38, topMargin=48, bottomMargin=45)
         story = []
         styles = getSampleStyleSheet()
-        title = ParagraphStyle("GeoTitle", parent=styles["Title"], fontSize=17, textColor=colors.HexColor("#14532d"), spaceAfter=10)
-        sub = ParagraphStyle("GeoSub", parent=styles["Heading2"], fontSize=12, textColor=colors.HexColor("#1e3a8a"), spaceBefore=10, spaceAfter=6)
-        normal = ParagraphStyle("GeoNormal", parent=styles["BodyText"], fontSize=8, leading=11)
-        cell = ParagraphStyle("GeoCell", parent=normal, fontSize=7)
+        title = ParagraphStyle("GeoTitle", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=21, leading=25, alignment=1, textColor=colors.HexColor("#123B35"), spaceAfter=8)
+        sub = ParagraphStyle("GeoSub", parent=styles["Heading2"], fontName="Helvetica-Bold", fontSize=11, textColor=colors.HexColor("#176B5B"), spaceBefore=13, spaceAfter=7)
+        normal = ParagraphStyle("GeoNormal", parent=styles["BodyText"], fontName="Helvetica", fontSize=8.5, leading=12, textColor=colors.HexColor("#334155"))
+        cell = ParagraphStyle("GeoCell", parent=normal, fontSize=7.5, leading=9)
         story.append(Paragraph("GEOVISOR PERÚ — INFORME TÉCNICO DE ANÁLISIS ESPACIAL", title))
         safe = lambda value: html.escape(str(value if value is not None else "—"))
         story.append(Paragraph(f"<b>Área:</b> {safe(datos.departamento)} / {safe(datos.provincia)} / {safe(datos.distrito)}", normal))
