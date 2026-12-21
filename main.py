@@ -297,6 +297,27 @@ def premium_admin_session(authorization: str | None = Header(default=None)):
         raise HTTPException(status_code=401, detail="Sesión administrativa vencida o no válida.")
     return {"status": "success", "role": "admin"}
 
+
+@app.post("/premium/lab-auth")
+def premium_lab_auth(data: PremiumAdminLogin, request: Request):
+    configured_code = os.environ.get("PREMIUM_ADMIN_CODE", "")
+    token_secret = os.environ.get("PREMIUM_ADMIN_TOKEN_SECRET", "")
+    if not configured_code or not token_secret:
+        raise HTTPException(status_code=503, detail="La autenticación Premium aún no está configurada.")
+    if not hmac.compare_digest(data.code.strip(), configured_code):
+        raise HTTPException(status_code=401, detail="Código no autorizado.")
+    expiry = str(int(time.time()) + 14400)
+    return {"status": "success", "role": "premium", "tier": "anual", "access_token": expiry + "." + _premium_admin_signature(expiry), "expires_in": 14400}
+
+@app.get("/premium/lab-session")
+def premium_lab_session(authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Sesión Premium no válida.")
+    token = authorization[7:].strip()
+    if not _premium_admin_token_valid(token):
+        raise HTTPException(status_code=401, detail="Sesión Premium vencida o no válida.")
+    return {"status": "success", "role": "premium", "tier": "anual"}
+
 # --- ENDPOINTS ---
 
 @app.post("/calcular-indice-zona")
