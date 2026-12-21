@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -11,6 +11,9 @@ import io
 import base64
 import html
 import requests
+import hashlib
+import hmac
+import time
 
 # --- VERIFICACIÓN Y CARGA DE REPORTLAB ---
 try:
@@ -254,6 +257,45 @@ def obtener_paleta_y_rangos(indice_nombre):
 def health():
     return {"service": "geoportal-nacional-peruano", "status": "ok", "gee_connected": GEE_CONECTADO, "gee_error": GEE_ERROR if not GEE_CONECTADO else None}
 
+
+
+# --- AUTENTICACIÓN DEL ADMINISTRADOR PREMIUM ---
+class PremiumAdminLogin(BaseModel):
+    code: str = Field(..., min_length=1, max_length=160)
+
+def _premium_admin_signature(expiry: str) -> str:
+    secret = os.environ.get("PREMIUM_ADMIN_TOKEN_SECRET", "")
+    return hmac.new(secret.encode("utf-8"), expiry.encode("utf-8"), hashlib.sha256).hexdigest()
+
+def _premium_admin_token_valid(token: str) -> bool:
+    try:
+        expiry, signature = token.split(".", 1)
+        if int(expiry) < int(time.time()):
+            return False
+        expected = _premium_admin_signature(expiry)
+        return bool(expected) and hmac.compare_digest(signature, expected)
+    except (ValueError, TypeError):
+        return False
+
+@app.post("/premium/admin-auth")
+def premium_admin_auth(data: PremiumAdminLogin, request: Request):
+    configured_code = os.environ.get("PREMIUM_ADMIN_CODE", "")
+    token_secret = os.environ.get("PREMIUM_ADMIN_TOKEN_SECRET", "")
+    if not configured_code or not token_secret:
+        raise HTTPException(status_code=503, detail="La autenticación administrativa aún no está configurada.")
+    if not hmac.compare_digest(data.code.strip(), configured_code):
+        raise HTTPException(status_code=401, detail="Código no autorizado.")
+    expiry = str(int(time.time()) + 1800)
+    return {"status": "success", "role": "admin", "access_token": expiry + "." + _premium_admin_signature(expiry), "expires_in": 1800}
+
+@app.get("/premium/admin-session")
+def premium_admin_session(authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Sesión administrativa no válida.")
+    token = authorization[7:].strip()
+    if not _premium_admin_token_valid(token):
+        raise HTTPException(status_code=401, detail="Sesión administrativa vencida o no válida.")
+    return {"status": "success", "role": "admin"}
 
 # --- ENDPOINTS ---
 
