@@ -714,7 +714,7 @@ def clc_multitemporal_zona(datos: ConsultaMapa):
         for i in range(len(bands) - 1):
             a = stack.select(bands[i])
             b = stack.select(bands[i + 1])
-            changes.append(a.neq(b).rename("change_" + str(years[i + 1])).updateMask(valid_all))
+            changes.append(a.neq(b).rename("change").updateMask(valid_all))
         change_count = ee.ImageCollection.fromImages(changes).sum().rename("number_of_changes").clip(region)
         stable = change_count.eq(0).rename("stable_area")
         changed = change_count.gt(0).rename("changed_area")
@@ -827,7 +827,7 @@ def _clc_export_layers(datos):
     for i in range(len(band_names) - 1):
         annual_changes.append(
             stack.select(band_names[i]).neq(stack.select(band_names[i + 1]))
-            .rename("change_" + str(years[i + 1])).updateMask(valid)
+            .rename("change").updateMask(valid)
         )
     changes = ee.ImageCollection.fromImages(annual_changes).sum().rename("change_count").updateMask(valid)
     transition = first.multiply(1000).add(last).rename("transition_code").updateMask(valid)
