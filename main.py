@@ -1257,6 +1257,21 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                 thumb_response.raise_for_status()
                 story.append(Paragraph(f"Mapa del índice {safe(datos.indice)} — {year}", normal))
                 story.append(ReportImage(io.BytesIO(thumb_response.content), width=500, height=230, kind="proportional"))
+                bounds_coords = region.bounds().coordinates().getInfo()[0]
+                min_lon = min(pt[0] for pt in bounds_coords); max_lon = max(pt[0] for pt in bounds_coords)
+                min_lat = min(pt[1] for pt in bounds_coords); max_lat = max(pt[1] for pt in bounds_coords)
+                mid_lat = (min_lat + max_lat) / 2
+                width_km = max(0.01, (max_lon-min_lon) * 111.32 * math.cos(math.radians(mid_lat)))
+                decor = Drawing(500,24)
+                decor.add(Rect(10,9,100,5,fillColor=colors.HexColor("#1f2937"),strokeColor=colors.HexColor("#1f2937")))
+                decor.add(String(10,1,"0",fontSize=7,fillColor=colors.HexColor("#334155")))
+                decor.add(String(112,1,str(round(width_km*0.20,2))+" km",fontSize=7,fillColor=colors.HexColor("#334155")))
+                decor.add(String(160,9,"Escala gráfica aproximada",fontSize=7,fillColor=colors.HexColor("#334155")))
+                decor.add(Line(470,5,470,19,strokeColor=colors.HexColor("#111827"),strokeWidth=1.5))
+                decor.add(Line(470,19,465,13,strokeColor=colors.HexColor("#111827"),strokeWidth=1.5))
+                decor.add(Line(470,19,475,13,strokeColor=colors.HexColor("#111827"),strokeWidth=1.5))
+                decor.add(String(466,20,"N",fontSize=8,fontName="Helvetica-Bold",fillColor=colors.HexColor("#111827")))
+                story.append(decor)
                 story.append(Spacer(1, 8))
             if len(years_for_maps) == 2:
                 ini, fin = years_for_maps
