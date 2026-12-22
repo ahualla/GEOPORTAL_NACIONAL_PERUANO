@@ -682,14 +682,16 @@ def clc_multitemporal_zona(datos: ConsultaMapa):
         years = list(range(anio_ini, anio_fin + 1))
         bands = ["classification_" + str(y) for y in years]
         stack = mb.select(bands).clip(region)
-        first = stack.select(bands[0]).rename("class_from")
-        last = stack.select(bands[-1]).rename("class_to")
+        # Excluye píxeles sin observación en cualquier año del intervalo.
+        valid_all = stack.gt(0).reduce(ee.Reducer.min()).eq(1)
+        first = stack.select(bands[0]).rename("class_from").updateMask(valid_all)
+        last = stack.select(bands[-1]).rename("class_to").updateMask(valid_all)
         # Conteo por píxel de transiciones entre años consecutivos.
         changes = []
         for i in range(len(bands) - 1):
             a = stack.select(bands[i])
             b = stack.select(bands[i + 1])
-            changes.append(a.neq(b).rename("change_" + str(years[i + 1])))
+            changes.append(a.neq(b).rename("change_" + str(years[i + 1])).updateMask(valid_all))
         change_count = ee.ImageCollection.fromImages(changes).sum().rename("number_of_changes").clip(region)
         stable = change_count.eq(0).rename("stable_area")
         changed = change_count.gt(0).rename("changed_area")
@@ -736,7 +738,7 @@ def clc_multitemporal_zona(datos: ConsultaMapa):
             reducer=ee.Reducer.sum(), geometry=region, scale=30,
             maxPixels=1e10, bestEffort=True, tileScale=4
         ).getInfo() or {}
-        total_stats = pixel_area.reduceRegion(
+        total_stats = pixel_area.updateMask(valid_all).reduceRegion(
             reducer=ee.Reducer.sum(), geometry=region, scale=30,
             maxPixels=1e10, bestEffort=True, tileScale=4
         ).getInfo() or {}
