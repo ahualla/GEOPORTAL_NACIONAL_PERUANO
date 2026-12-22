@@ -72,10 +72,12 @@ const indicesPorObjetivo = {
 
 const limitesSatelites = {
     "Landsat 5": { min: 1984, max: 2011, def: 2010 },
-    "Landsat 7": { min: 1999, max: 2021, def: 2015 },
+    "Landsat 7": { min: 1999, max: 2024, def: 2015 },
     "Landsat 8": { min: 2013, max: 2026, def: 2020 },
     "Landsat 9": { min: 2021, max: 2026, def: 2023 },
-    "Sentinel 2": { min: 2015, max: 2026, def: 2022 }
+    "Sentinel 2": { min: 2015, max: 2026, def: 2022 },
+    "Sentinel 1": { min: 2014, max: 2026, def: 2022 },
+    "Sentinel 3": { min: 2016, max: 2026, def: 2022 }
 };
 
 const BASE_URL_API_REAL = "https://geovisor-uwu.onrender.com";
@@ -329,6 +331,27 @@ function fusionarGeometrias(features) {
 =========================================*/
 let capaSatelitalGEE = null;
 let ultimaGeometriaConsultada = null;
+
+// Puente seguro para el Laboratorio Premium, limitado a la misma página de origen.
+window.GP_LAB_BRIDGE = {
+    getGeometry: () => ultimaGeometriaConsultada ? JSON.parse(JSON.stringify(ultimaGeometriaConsultada)) : null,
+    getSelection: () => ({
+        sensor: satelite?.value || "",
+        indice: indice?.value || "",
+        anioInicio: anioInicio?.value || "",
+        anioFinal: anioFinal?.value || ""
+    }),
+    showTile: (url) => {
+        if (!url || typeof url !== "string") return false;
+        if (capaSatelitalGEE && map.hasLayer(capaSatelitalGEE)) map.removeLayer(capaSatelitalGEE);
+        capaSatelitalGEE = L.tileLayer(url, {maxZoom: 18, attribution: "Google Earth Engine | GEOSPATIAL_PERU"}).addTo(map);
+        return true;
+    },
+    clearAnalysisTile: () => {
+        if (capaSatelitalGEE && map.hasLayer(capaSatelitalGEE)) map.removeLayer(capaSatelitalGEE);
+        capaSatelitalGEE = null;
+    }
+};
 
 if (btnConsultar) {
     btnConsultar.addEventListener("click", async () => {

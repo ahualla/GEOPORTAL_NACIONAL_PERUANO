@@ -80,6 +80,7 @@ class ConsultaMapa(BaseModel):
     anio: Any = Field(..., alias="año")  # Mapea dinámicamente "año" desde JS a la variable local "anio"
     geometria: Dict[str, Any]
     satelite: str = "auto"
+    nubosidad_max: int = Field(default=80, ge=0, le=100)
 
     @field_validator('anio', mode='before')
     @classmethod
@@ -117,7 +118,7 @@ class DatosReportePDF(BaseModel):
 
 # --- PROCESADORES SATELITALES ---
 
-def obtener_imagen_por_año(año, region_ee, satelite="auto"):
+def obtener_imagen_por_año(año, region_ee, satelite="auto", cloud_max=80):
     """Composición anual por misión; valida la ventana temporal antes de consultar GEE."""
     if not GEE_CONECTADO:
         raise RuntimeError("Google Earth Engine no está autenticado.")
@@ -149,7 +150,7 @@ def obtener_imagen_por_año(año, region_ee, satelite="auto"):
             "landsat 9":("LANDSAT/LC09/C02/T1_L2",["SR_B2","SR_B3","SR_B4","SR_B5","SR_B6","ST_B10"],["BLUE","GREEN","RED","NIR","SWIR","THERMAL"])
         }
         dataset,bands,names=cfg[sensor]
-        col=ee.ImageCollection(dataset).filterDate(start,end).filterBounds(region_ee).filter(ee.Filter.lt("CLOUD_COVER",80))
+        col=ee.ImageCollection(dataset).filterDate(start,end).filterBounds(region_ee).filter(ee.Filter.lt("CLOUD_COVER",int(cloud_max)))
         count=col.size().getInfo()
         if not count: raise RuntimeError(f"Sin escenas {satelite} para {año} en el área.")
         comp=col.map(mask_landsat).median()
@@ -158,7 +159,7 @@ def obtener_imagen_por_año(año, region_ee, satelite="auto"):
         cloud=float(col.aggregate_mean("CLOUD_COVER").getInfo() or -1)
         return sr.addBands(thermal).addBands(ee.Image.constant(0).rename("RED_EDGE")).set({"scene_count":count,"sensor":satelite,"scale_m":30,"cloud_mean":cloud})
     if sensor=="sentinel 2":
-        col=ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED").filterDate(start,end).filterBounds(region_ee).filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE",80))
+        col=ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED").filterDate(start,end).filterBounds(region_ee).filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE",int(cloud_max)))
         count=col.size().getInfo()
         if not count: raise RuntimeError(f"Sin escenas Sentinel-2 para {año}.")
         def prep(img):
@@ -324,7 +325,7 @@ def premium_lab_session(authorization: str | None = Header(default=None)):
 def procesar_mapa_zona(datos: ConsultaMapa):
     try:
         region_ee = ee.Geometry(datos.geometria)
-        imagen_base = obtener_imagen_por_año(datos.anio, region_ee, datos.satelite)
+        imagen_base = obtener_imagen_por_año(datos.anio, region_ee, datos.satelite, datos.nubosidad_max)
         resultado_indice = calcular_todos_los_indices(imagen_base, datos.indice, datos.anio, datos.satelite)
         resultado_recortado = resultado_indice.clip(region_ee)
         
@@ -396,7 +397,7 @@ def resumen_indices_zona(datos: ConsultaMapa):
     """Medias espaciales de los índices compatibles con el sensor elegido."""
     try:
         region=ee.Geometry(datos.geometria)
-        image=obtener_imagen_por_año(datos.anio,region,datos.satelite)
+        image=obtener_imagen_por_año(datos.anio,region,datos.satelite,datos.nubosidad_max)
         sensor=str(datos.satelite).lower()
         candidates=["NDVI","EVI","SAVI","GCI","MSAVI","ARVI","NDWI","MNDWI","NDMI","LSWI","NDSI","BAI","BSI","NBR","NDBI"]
         if sensor in ["landsat 5","landsat 7","landsat 8","landsat 9"]: candidates.append("LST")
@@ -460,7 +461,7 @@ def indicadores_ambientales_zona(datos: ConsultaMapa):
         inicio_serie=inicio_sensor.get(sensor_key,1984)
         for y in range(max(inicio_serie,year-4),year+1):
             try:
-                im=obtener_imagen_por_año(y,region,datos.satelite)
+                im=obtener_imagen_por_año(y,region,datos.satelite,datos.nubosidad_max)
                 ix=calcular_todos_los_indices(im,datos.indice,y,datos.satelite).rename("v")
                 val=ix.reduceRegion(ee.Reducer.mean(),region,int(im.get("scale_m").getInfo() or 30),maxPixels=1e9,bestEffort=True).get("v").getInfo()
                 if val is not None: temporal.append(float(val))
@@ -499,7 +500,7 @@ def indicadores_ambientales_zona(datos: ConsultaMapa):
 def descargar_tiff_zona(datos: ConsultaMapa):
     try:
         region_ee = ee.Geometry(datos.geometria)
-        imagen_base = obtener_imagen_por_año(datos.anio, region_ee, datos.satelite)
+        imagen_base = obtener_imagen_por_año(datos.anio, region_ee, datos.satelite, datos.nubosidad_max)
         resultado_indice = calcular_todos_los_indices(imagen_base, datos.indice, datos.anio, datos.satelite)
         resultado_recortado = resultado_indice.clip(region_ee)
         
@@ -524,8 +525,8 @@ def comparar_indice_zona(datos: ConsultaMapa):
         geo = dict(datos.geometria)
         geo.pop("_anio_final", None)
         region = ee.Geometry(geo)
-        img_ini = calcular_todos_los_indices(obtener_imagen_por_año(anio_inicial, region, datos.satelite), datos.indice, anio_inicial, datos.satelite)
-        img_fin = calcular_todos_los_indices(obtener_imagen_por_año(anio_final, region, datos.satelite), datos.indice, anio_final, datos.satelite)
+        img_ini = calcular_todos_los_indices(obtener_imagen_por_año(anio_inicial, region, datos.satelite, datos.nubosidad_max), datos.indice, anio_inicial, datos.satelite)
+        img_fin = calcular_todos_los_indices(obtener_imagen_por_año(anio_final, region, datos.satelite, datos.nubosidad_max), datos.indice, anio_final, datos.satelite)
         cambio = img_fin.subtract(img_ini).rename("cambio").clip(region)
         if datos.indice in ["NDVI", "EVI", "SAVI", "MSAVI", "ARVI", "NDRE", "GCI"]:
             t1, t2, t3, t4 = -0.20, -0.05, 0.05, 0.20
@@ -596,7 +597,7 @@ def serie_temporal_zona(datos: ConsultaMapa):
             years.append(anio_fin)
         serie = []
         for year in years:
-            base = obtener_imagen_por_año(year, region, datos.satelite)
+            base = obtener_imagen_por_año(year, region, datos.satelite, datos.nubosidad_max)
             idx = calcular_todos_los_indices(base, datos.indice, year, datos.satelite).rename("indice").clip(region)
             st = idx.reduceRegion(
                 reducer=ee.Reducer.mean(), geometry=region,
@@ -617,7 +618,7 @@ def descargar_mapa_png(datos: ConsultaMapa):
     """Entrega un mapa PNG renderizado por Earth Engine; no depende de capturas del navegador."""
     try:
         region = ee.Geometry(datos.geometria)
-        base = obtener_imagen_por_año(datos.anio, region, datos.satelite)
+        base = obtener_imagen_por_año(datos.anio, region, datos.satelite, datos.nubosidad_max)
         indice = calcular_todos_los_indices(base, datos.indice, datos.anio, datos.satelite).clip(region)
         paleta, vmin, vmax = obtener_paleta_y_rangos(datos.indice)
         url = indice.getThumbURL({
@@ -721,7 +722,7 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
             if datos.anio_final and int(datos.anio_final) != int(datos.anio):
                 years_for_maps.append(int(datos.anio_final))
             for year in years_for_maps:
-                base_map = obtener_imagen_por_año(year, region, datos.satelite)
+                base_map = obtener_imagen_por_año(year, region, datos.satelite, datos.nubosidad_max)
                 index_map = calcular_todos_los_indices(base_map, datos.indice, year, datos.satelite).clip(region)
                 thumb_url = index_map.getThumbURL({"region": region, "dimensions": 1400, "format": "png", "min": vmin, "max": vmax, "palette": paleta})
                 thumb_response = requests.get(thumb_url, timeout=90)
@@ -731,8 +732,8 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                 story.append(Spacer(1, 8))
             if len(years_for_maps) == 2:
                 ini, fin = years_for_maps
-                idx_ini = calcular_todos_los_indices(obtener_imagen_por_año(ini, region, datos.satelite), datos.indice, ini, datos.satelite)
-                idx_fin = calcular_todos_los_indices(obtener_imagen_por_año(fin, region, datos.satelite), datos.indice, fin, datos.satelite)
+                idx_ini = calcular_todos_los_indices(obtener_imagen_por_año(ini, region, datos.satelite, datos.nubosidad_max), datos.indice, ini, datos.satelite)
+                idx_fin = calcular_todos_los_indices(obtener_imagen_por_año(fin, region, datos.satelite, datos.nubosidad_max), datos.indice, fin, datos.satelite)
                 delta = idx_fin.subtract(idx_ini).rename("cambio").clip(region)
                 change_url = delta.getThumbURL({"region": region, "dimensions": 1400, "format": "png", "min": -0.3, "max": 0.3, "palette": ["#b91c1c", "#f8fafc", "#15803d"]})
                 change_response = requests.get(change_url, timeout=90)
