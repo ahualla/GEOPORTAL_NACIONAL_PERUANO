@@ -683,7 +683,7 @@ def clc_multitemporal_zona(datos: ConsultaMapa):
         bands = ["classification_" + str(y) for y in years]
         stack = mb.select(bands).clip(region)
         # Excluye píxeles sin observación en cualquier año del intervalo.
-        valid_all = stack.gt(0).reduce(ee.Reducer.min()).eq(1)
+        valid_all = stack.gt(0).And(stack.neq(27)).reduce(ee.Reducer.min()).eq(1)
         first = stack.select(bands[0]).rename("class_from").updateMask(valid_all)
         last = stack.select(bands[-1]).rename("class_to").updateMask(valid_all)
         # Conteo por píxel de transiciones entre años consecutivos.
@@ -738,7 +738,13 @@ def clc_multitemporal_zona(datos: ConsultaMapa):
             reducer=ee.Reducer.sum(), geometry=region, scale=30,
             maxPixels=1e10, bestEffort=True, tileScale=4
         ).getInfo() or {}
+        region_stats = pixel_area.reduceRegion(
+            reducer=ee.Reducer.sum(), geometry=region, scale=30,
+            maxPixels=1e10, bestEffort=True, tileScale=4
+        ).getInfo() or {}
         total_km2 = float(total_stats.get("area", 0) or 0) / 1e6
+        region_km2 = float(region_stats.get("area", 0) or 0) / 1e6
+        no_observed_km2 = max(0.0, region_km2 - total_km2)
         stable_km2 = float(stable_stats.get("area", 0) or 0) / 1e6
         changed_km2 = max(0.0, total_km2 - stable_km2)
 
@@ -746,7 +752,7 @@ def clc_multitemporal_zona(datos: ConsultaMapa):
         class_colors = [CLC_LEGEND_C4[k][1] for k in class_codes]
         sequential = list(range(1, len(class_codes) + 1))
         from_vis = first.remap(class_codes, sequential, 0).getMapId({
-            "min": 0, "max": len(class_codes), "palette": ["#00000000"] + class_colors
+            "min": 0, "max": len(class_codes), "palette": ["#000000"] + class_colors
         })["tile_fetcher"].url_format
         to_vis = last.remap(class_codes, sequential, 0).getMapId({
             "min": 0, "max": len(class_codes), "palette": ["#00000000"] + class_colors
@@ -759,7 +765,7 @@ def clc_multitemporal_zona(datos: ConsultaMapa):
             "status": "success", "source": "MapBiomas Perú Colección 4",
             "asset_id": MAPBIOMAS_PERU_C4, "resolution_m": 30,
             "year_start": anio_ini, "year_end": anio_fin,
-            "years_analyzed": len(years), "total_area_km2": round(total_km2, 4),
+            "years_analyzed": len(years), "total_area_km2": round(total_km2, 4), "no_observed_km2": round(no_observed_km2, 4),
             "stable_area_km2": round(stable_km2, 4),
             "changed_area_km2": round(changed_km2, 4),
             "stable_percent": round((stable_km2 / total_km2 * 100) if total_km2 else 0, 2),
