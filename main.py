@@ -904,7 +904,7 @@ def clc_descargar_geotiff(datos: ConsultaMapa):
             result["first"], result["last"], result["transition"],
             result["changes"], result["stable"].toByte(),
             result["distinct_classes"].toByte()
-        ]).rename([
+        ]).toInt32().rename([
             "CLC_inicio_" + str(result["years"][0]),
             "CLC_final_" + str(result["years"][-1]),
             "codigo_transicion_inicio_x_1000_mas_final",
