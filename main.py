@@ -158,30 +158,45 @@ def obtener_imagen_por_año(año, region_ee, satelite="auto", cloud_max=80):
             "landsat 9":("LANDSAT/LC09/C02/T1_L2",["SR_B2","SR_B3","SR_B4","SR_B5","SR_B6","ST_B10"],["BLUE","GREEN","RED","NIR","SWIR","THERMAL"])
         }
         dataset,bands,names=cfg[sensor]
-        col=ee.ImageCollection(dataset).filterDate(start,end).filterBounds(region_ee).filter(ee.Filter.lt("CLOUD_COVER",int(cloud_max)))
-        # Desde el lanzamiento de Landsat 9 se integran ambas colecciones OLI
-        # (Landsat 8 y 9) para aumentar escenas válidas y reducir vacíos anuales.
+        col_base=ee.ImageCollection(dataset).filterDate(start,end).filterBounds(region_ee)
+        col=col_base.filter(ee.Filter.lt("CLOUD_COVER",int(cloud_max)))
+        # Desde el lanzamiento de Landsat 9 se integran ambas colecciones OLI.
         if sensor=="landsat 9":
-            col_l8=ee.ImageCollection(cfg["landsat 8"][0]).filterDate(start,end).filterBounds(region_ee).filter(ee.Filter.lt("CLOUD_COVER",int(cloud_max)))
-            col=col.merge(col_l8)
+            col_l8=ee.ImageCollection(cfg["landsat 8"][0]).filterDate(start,end).filterBounds(region_ee)
+            col=col.merge(col_l8.filter(ee.Filter.lt("CLOUD_COVER",int(cloud_max))))
+            col_base=col_base.merge(col_l8)
         count=col.size().getInfo()
-        if not count: raise RuntimeError(f"Sin escenas {satelite} para {año} en el área.")
+        cloud_fallback=False
+        # Si el filtro de nubosidad por escena elimina todo, se recuperan escenas
+        # y se mantiene la máscara QA_PIXEL a nivel de píxel.
+        if not count:
+            col=col_base
+            count=col.size().getInfo()
+            cloud_fallback=bool(count)
+        if not count: raise RuntimeError(f"Sin escenas Landsat para {año} en el área de estudio.")
         comp=col.map(mask_landsat).median()
         sr=comp.select(bands[:5],names[:5]).multiply(0.0000275).add(-0.2)
         thermal=comp.select(bands[5]).multiply(0.00341802).add(149.0).subtract(273.15).rename("THERMAL")
         cloud=float(col.aggregate_mean("CLOUD_COVER").getInfo() or -1)
-        return sr.addBands(thermal).addBands(ee.Image.constant(0).rename("RED_EDGE")).set({"scene_count":count,"sensor":satelite,"scale_m":30,"cloud_mean":cloud})
+        return sr.addBands(thermal).addBands(ee.Image.constant(0).rename("RED_EDGE")).set({"scene_count":count,"sensor":satelite,"scale_m":30,"cloud_mean":cloud,"cloud_filter_fallback":cloud_fallback})
     if sensor=="sentinel 2":
-        col=ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED").filterDate(start,end).filterBounds(region_ee).filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE",int(cloud_max)))
+        col_base=ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED").filterDate(start,end).filterBounds(region_ee)
+        col=col_base.filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE",int(cloud_max)))
         count=col.size().getInfo()
-        if not count: raise RuntimeError(f"Sin escenas Sentinel-2 para {año}.")
+        cloud_fallback=False
+        # Se conserva la máscara SCL por píxel si el umbral de escena es demasiado restrictivo.
+        if not count:
+            col=col_base
+            count=col.size().getInfo()
+            cloud_fallback=bool(count)
+        if not count: raise RuntimeError(f"Sin escenas Sentinel-2 para {año} en el área de estudio.")
         def prep(img):
             scl=img.select("SCL")
             mask=scl.neq(3).And(scl.neq(8)).And(scl.neq(9)).And(scl.neq(10)).And(scl.neq(11)).And(scl.neq(0)).And(scl.neq(1))
             return img.updateMask(mask)
         comp=col.map(prep).median()
         cloud=float(col.aggregate_mean("CLOUDY_PIXEL_PERCENTAGE").getInfo() or -1)
-        return comp.select(["B2","B3","B4","B5","B8","B11"],["BLUE","GREEN","RED","RED_EDGE","NIR","SWIR"]).multiply(0.0001).addBands(ee.Image.constant(0).rename("THERMAL")).set({"scene_count":count,"sensor":satelite,"scale_m":20,"cloud_mean":cloud})
+        return comp.select(["B2","B3","B4","B5","B8","B11"],["BLUE","GREEN","RED","RED_EDGE","NIR","SWIR"]).multiply(0.0001).addBands(ee.Image.constant(0).rename("THERMAL")).set({"scene_count":count,"sensor":satelite,"scale_m":20,"cloud_mean":cloud,"cloud_filter_fallback":cloud_fallback})
     if sensor=="sentinel 1":
         col=ee.ImageCollection("COPERNICUS/S1_GRD").filterDate(start,end).filterBounds(region_ee).filter(ee.Filter.eq("instrumentMode","IW")).filter(ee.Filter.listContains("transmitterReceiverPolarisation","VV")).filter(ee.Filter.listContains("transmitterReceiverPolarisation","VH"))
         count=col.size().getInfo()
@@ -609,19 +624,27 @@ def serie_temporal_zona(datos: ConsultaMapa):
         if not years or years[-1] != anio_fin:
             years.append(anio_fin)
         serie = []
+        anos_omitidos = []
         for year in years:
-            base = obtener_imagen_por_año(year, region, datos.satelite, datos.nubosidad_max)
-            idx = calcular_todos_los_indices(base, datos.indice, year, datos.satelite).rename("indice").clip(region)
-            st = idx.reduceRegion(
-                reducer=ee.Reducer.mean(), geometry=region,
-                scale=int(base.get('scale_m').getInfo() or 30), maxPixels=1e9, bestEffort=True
-            ).getInfo() or {}
-            value = st.get("indice")
-            if value is not None:
-                serie.append({"anio": year, "media": round(float(value), 5)})
+            try:
+                base = obtener_imagen_por_año(year, region, datos.satelite, datos.nubosidad_max)
+                idx = calcular_todos_los_indices(base, datos.indice, year, datos.satelite).rename("indice").clip(region)
+                st = idx.reduceRegion(
+                    reducer=ee.Reducer.mean(), geometry=region,
+                    scale=int(base.get('scale_m').getInfo() or 30), maxPixels=1e9, bestEffort=True
+                ).getInfo() or {}
+                value = st.get("indice")
+                if value is not None:
+                    serie.append({"anio": year, "media": round(float(value), 5)})
+                else:
+                    anos_omitidos.append({"anio": year, "motivo": "Sin píxeles válidos después de las máscaras de calidad."})
+            except Exception as year_error:
+                anos_omitidos.append({"anio": year, "motivo": str(year_error)[:180]})
         if not serie:
-            raise RuntimeError("No se obtuvieron valores válidos para la serie temporal.")
-        return {"status": "success", "serie": serie, "intervalo_muestreo": paso}
+            detalle = "; ".join(str(x["anio"]) + ": " + x["motivo"] for x in anos_omitidos[:5])
+            raise RuntimeError("No se obtuvieron valores válidos para la serie temporal. " + detalle)
+        return {"status": "success", "serie": serie, "intervalo_muestreo": paso,
+                "anos_omitidos": anos_omitidos, "observaciones_solicitadas": len(years)}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
