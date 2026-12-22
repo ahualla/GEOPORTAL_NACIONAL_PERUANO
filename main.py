@@ -159,6 +159,11 @@ def obtener_imagen_por_año(año, region_ee, satelite="auto", cloud_max=80):
         }
         dataset,bands,names=cfg[sensor]
         col=ee.ImageCollection(dataset).filterDate(start,end).filterBounds(region_ee).filter(ee.Filter.lt("CLOUD_COVER",int(cloud_max)))
+        # Desde el lanzamiento de Landsat 9 se integran ambas colecciones OLI
+        # (Landsat 8 y 9) para aumentar escenas válidas y reducir vacíos anuales.
+        if sensor=="landsat 9":
+            col_l8=ee.ImageCollection(cfg["landsat 8"][0]).filterDate(start,end).filterBounds(region_ee).filter(ee.Filter.lt("CLOUD_COVER",int(cloud_max)))
+            col=col.merge(col_l8)
         count=col.size().getInfo()
         if not count: raise RuntimeError(f"Sin escenas {satelite} para {año} en el área.")
         comp=col.map(mask_landsat).median()
