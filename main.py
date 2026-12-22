@@ -626,6 +626,158 @@ def serie_temporal_zona(datos: ConsultaMapa):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+
+
+# --- CLC MULTITEMPORAL: MAPBIOMAS PERÚ COLECCIÓN 4 ---
+MAPBIOMAS_PERU_C4 = "projects/mapbiomas-public/assets/peru/collection4/mapbiomas_peru_collection4_coverage_v1"
+CLC_LEGEND_C4 = {
+    1: ("Formación boscosa", "#1f8d49"),
+    3: ("Bosque", "#1f8d49"),
+    4: ("Bosque seco", "#7dc975"),
+    5: ("Manglar", "#04381d"),
+    6: ("Bosque inundable", "#007785"),
+    9: ("Plantación forestal", "#7a6c00"),
+    10: ("Formación natural no boscosa", "#d6bc74"),
+    11: ("Formación herbácea inundable", "#519799"),
+    12: ("Formación herbácea", "#d6bc74"),
+    13: ("Formaciones arbustivas y otras", "#d89f5c"),
+    14: ("Área agropecuaria", "#ffefc3"),
+    15: ("Pasto", "#edde8e"),
+    21: ("Mosaico agropecuario", "#ffefc3"),
+    22: ("Área sin vegetación", "#d4271e"),
+    23: ("Playa", "#ffa07a"),
+    24: ("Infraestructura urbana", "#d4271e"),
+    25: ("Otra área antrópica sin vegetación", "#db4d4f"),
+    26: ("Cuerpo de agua", "#2532e4"),
+    30: ("Minería", "#9c0027"),
+    31: ("Acuicultura", "#091077"),
+    33: ("Río, lago u océano", "#2532e4"),
+    34: ("Glaciar", "#93dfe6"),
+    35: ("Palma aceitera", "#9065d0"),
+    40: ("Arroz", "#c71585"),
+    51: ("Herbazal inundable de tierras bajas", "#5faf92"),
+    52: ("Superficie salina costera", "#f0b4a8"),
+    61: ("Superficie de salar", "#f5d5d5"),
+    66: ("Matorral y otros arbustales", "#a89358"),
+    68: ("Otra área natural sin vegetación", "#e97a7a"),
+    70: ("Loma costera", "#be9e00"),
+    82: ("Herbazal inundable altoandino", "#26abab"),
+    92: ("Superficie rocosa", "#d98a45")
+}
+
+@app.post("/clc-multitemporal-zona")
+def clc_multitemporal_zona(datos: ConsultaMapa):
+    """Analiza cobertura MapBiomas Perú C4: mapas, cambios, estabilidad y transiciones."""
+    try:
+        if not GEE_CONECTADO:
+            raise RuntimeError("Google Earth Engine no está autenticado.")
+        anio_ini = int(datos.anio)
+        anio_fin = int(datos.geometria.get("_anio_final", anio_ini))
+        if anio_ini < 1985 or anio_fin > 2025 or anio_ini >= anio_fin:
+            raise ValueError("MapBiomas Perú Colección 4 admite comparaciones entre 1985 y 2025; el año inicial debe ser menor al final.")
+        geo = dict(datos.geometria)
+        geo.pop("_anio_final", None)
+        region = ee.Geometry(geo)
+        mb = ee.Image(MAPBIOMAS_PERU_C4)
+        years = list(range(anio_ini, anio_fin + 1))
+        bands = ["classification_" + str(y) for y in years]
+        stack = mb.select(bands).clip(region)
+        first = stack.select(bands[0]).rename("class_from")
+        last = stack.select(bands[-1]).rename("class_to")
+        # Conteo por píxel de transiciones entre años consecutivos.
+        changes = []
+        for i in range(len(bands) - 1):
+            a = stack.select(bands[i])
+            b = stack.select(bands[i + 1])
+            changes.append(a.neq(b).rename("change_" + str(years[i + 1])))
+        change_count = ee.ImageCollection.fromImages(changes).sum().rename("number_of_changes").clip(region)
+        stable = change_count.eq(0).rename("stable_area")
+        changed = change_count.gt(0).rename("changed_area")
+        pixel_area = ee.Image.pixelArea()
+
+        def grouped_area(class_image, field_name):
+            result = pixel_area.rename("area").addBands(class_image.rename("class")).reduceRegion(
+                reducer=ee.Reducer.sum().group(groupField=1, groupName="class"),
+                geometry=region, scale=30, maxPixels=1e10, bestEffort=True, tileScale=4
+            ).getInfo() or {}
+            out = {}
+            for item in result.get("groups", []):
+                code = int(item["class"])
+                area = float(item["sum"])
+                out[str(code)] = {"area_km2": round(area / 1e6, 4),
+                                  "label": CLC_LEGEND_C4.get(code, ("Clase " + str(code), "#808080"))[0],
+                                  "color": CLC_LEGEND_C4.get(code, ("Clase " + str(code), "#808080"))[1]}
+            return out
+
+        area_from = grouped_area(first, "class_from")
+        area_to = grouped_area(last, "class_to")
+        transition_code = first.multiply(1000).add(last).rename("transition")
+        transition_result = pixel_area.rename("area").addBands(transition_code).reduceRegion(
+            reducer=ee.Reducer.sum().group(groupField=1, groupName="transition"),
+            geometry=region, scale=30, maxPixels=1e10, bestEffort=True, tileScale=4
+        ).getInfo() or {}
+        transitions = []
+        for item in transition_result.get("groups", []):
+            code = int(item["transition"])
+            origin, destination = code // 1000, code % 1000
+            area = float(item["sum"]) / 1e6
+            origin_name = CLC_LEGEND_C4.get(origin, ("Clase " + str(origin), ""))[0]
+            dest_name = CLC_LEGEND_C4.get(destination, ("Clase " + str(destination), ""))[0]
+            transitions.append({"from_code": origin, "to_code": destination,
+                "from_class": origin_name, "to_class": dest_name,
+                "area_km2": round(area, 4), "changed": origin != destination})
+        transitions.sort(key=lambda x: x["area_km2"], reverse=True)
+
+        change_stats = pixel_area.rename("area").addBands(changed).reduceRegion(
+            reducer=ee.Reducer.sum().group(groupField=1, groupName="changed"),
+            geometry=region, scale=30, maxPixels=1e10, bestEffort=True, tileScale=4
+        ).getInfo() or {}
+        stable_stats = pixel_area.rename("area").updateMask(stable).reduceRegion(
+            reducer=ee.Reducer.sum(), geometry=region, scale=30,
+            maxPixels=1e10, bestEffort=True, tileScale=4
+        ).getInfo() or {}
+        total_stats = pixel_area.reduceRegion(
+            reducer=ee.Reducer.sum(), geometry=region, scale=30,
+            maxPixels=1e10, bestEffort=True, tileScale=4
+        ).getInfo() or {}
+        total_km2 = float(total_stats.get("area", 0) or 0) / 1e6
+        stable_km2 = float(stable_stats.get("area", 0) or 0) / 1e6
+        changed_km2 = max(0.0, total_km2 - stable_km2)
+
+        class_codes = list(CLC_LEGEND_C4.keys())
+        class_colors = [CLC_LEGEND_C4[k][1] for k in class_codes]
+        sequential = list(range(1, len(class_codes) + 1))
+        from_vis = first.remap(class_codes, sequential, 0).getMapId({
+            "min": 0, "max": len(class_codes), "palette": ["#00000000"] + class_colors
+        })["tile_fetcher"].url_format
+        to_vis = last.remap(class_codes, sequential, 0).getMapId({
+            "min": 0, "max": len(class_codes), "palette": ["#00000000"] + class_colors
+        })["tile_fetcher"].url_format
+        change_vis = change_count.getMapId({
+            "min": 0, "max": max(1, len(years)-1),
+            "palette": ["#1f8d49", "#f1c40f", "#d4271e"]
+        })["tile_fetcher"].url_format
+        return {
+            "status": "success", "source": "MapBiomas Perú Colección 4",
+            "asset_id": MAPBIOMAS_PERU_C4, "resolution_m": 30,
+            "year_start": anio_ini, "year_end": anio_fin,
+            "years_analyzed": len(years), "total_area_km2": round(total_km2, 4),
+            "stable_area_km2": round(stable_km2, 4),
+            "changed_area_km2": round(changed_km2, 4),
+            "stable_percent": round((stable_km2 / total_km2 * 100) if total_km2 else 0, 2),
+            "changed_percent": round((changed_km2 / total_km2 * 100) if total_km2 else 0, 2),
+            "classes_start": area_from, "classes_end": area_to,
+            "transitions": transitions[:30],
+            "class_codes": class_codes, "class_labels": [CLC_LEGEND_C4[k][0] for k in class_codes],
+            "class_colors": class_colors,
+            "start_tile_url": from_vis, "end_tile_url": to_vis,
+            "change_count_tile_url": change_vis,
+            "methodology": "MapBiomas Perú Colección 4: clasificaciones anuales Landsat a 30 m; comparación de clases, conteo de cambios por píxel, áreas estables y matriz de transición."
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.post("/descargar-png")
 def descargar_mapa_png(datos: ConsultaMapa):
     """Entrega un mapa PNG renderizado por Earth Engine; no depende de capturas del navegador."""
