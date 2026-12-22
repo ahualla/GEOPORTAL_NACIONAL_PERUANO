@@ -14,6 +14,7 @@ import requests
 import hashlib
 import hmac
 import time
+import math
 
 # --- VERIFICACIÓN Y CARGA DE REPORTLAB ---
 try:
@@ -21,6 +22,7 @@ try:
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether, Image as ReportImage
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib import colors
+    from reportlab.graphics.shapes import Drawing, Line, String, Rect
     REPORTLAB_DISPONIBLE = True
 except ImportError:
     REPORTLAB_DISPONIBLE = False
@@ -1027,6 +1029,23 @@ def clc_descargar_pdf(datos: ConsultaMapa):
             thumb.raise_for_status()
             story.append(Paragraph(caption,normal))
             story.append(ReportImage(io.BytesIO(thumb.content),width=500,height=260,kind="proportional"))
+            # Norte y escala gráfica aproximada calculada desde la extensión geográfica.
+            bounds_coords = region.bounds().coordinates().getInfo()[0]
+            min_lon = min(pt[0] for pt in bounds_coords); max_lon = max(pt[0] for pt in bounds_coords)
+            min_lat = min(pt[1] for pt in bounds_coords); max_lat = max(pt[1] for pt in bounds_coords)
+            mid_lat = (min_lat + max_lat) / 2
+            width_km = max(0.01, (max_lon-min_lon) * 111.32 * math.cos(math.radians(mid_lat)))
+            scale_km = width_km * 0.20
+            decor = Drawing(500,24)
+            decor.add(Rect(10,9,100,5,fillColor=colors.HexColor("#1f2937"),strokeColor=colors.HexColor("#1f2937")))
+            decor.add(String(10,1,"0",fontSize=7,fillColor=colors.HexColor("#334155")))
+            decor.add(String(112,1,str(round(scale_km,2))+" km",fontSize=7,fillColor=colors.HexColor("#334155")))
+            decor.add(String(160,9,"Escala gráfica aproximada",fontSize=7,fillColor=colors.HexColor("#334155")))
+            decor.add(Line(470,5,470,19,strokeColor=colors.HexColor("#111827"),strokeWidth=1.5))
+            decor.add(Line(470,19,465,13,strokeColor=colors.HexColor("#111827"),strokeWidth=1.5))
+            decor.add(Line(470,19,475,13,strokeColor=colors.HexColor("#111827"),strokeWidth=1.5))
+            decor.add(String(466,20,"N",fontSize=8,fontName="Helvetica-Bold",fillColor=colors.HexColor("#111827")))
+            story.append(decor)
             story.append(Spacer(1,6))
         story.append(Paragraph("3. Leyenda temática MapBiomas Perú · Colección 4",sub))
         legend_rows = []
