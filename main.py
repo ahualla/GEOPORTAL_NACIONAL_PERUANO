@@ -927,6 +927,43 @@ def clc_descargar_geotiff(datos: ConsultaMapa):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+
+@app.post("/clc-descargar-csv")
+def clc_descargar_csv(datos: ConsultaMapa):
+    """Exporta tablas completas de áreas por clase y transiciones a CSV UTF-8."""
+    try:
+        r = _clc_export_layers(datos)
+        out = io.StringIO()
+        import csv
+        writer = csv.writer(out, delimiter=";")
+        writer.writerow(["GEOVISOR PERU - MAPBIOMAS PERU COLECCION 4"])
+        writer.writerow(["anio_inicio",r["years"][0],"anio_final",r["years"][-1],"resolucion_m",30])
+        writer.writerow([])
+        writer.writerow(["TIPO","CODIGO_INICIAL","CLASE_INICIAL","CODIGO_FINAL","CLASE_FINAL","AREA_KM2","AREA_INICIAL_KM2","AREA_FINAL_KM2","VARIACION_KM2"])
+        codes = sorted(set(r["start_areas"]) | set(r["end_areas"]))
+        for code in codes:
+            a = r["start_areas"].get(code,{}).get("area_km2",0)
+            b = r["end_areas"].get(code,{}).get("area_km2",0)
+            label = r["end_areas"].get(code,r["start_areas"].get(code,{})).get("label","Clase "+code)
+            writer.writerow(["CLASE",code,label,"","",round(b,6),round(a,6),round(b,6),round(b-a,6)])
+        for t in r["transitions"]:
+            writer.writerow(["TRANSICION",t["from_code"],t["from_class"],t["to_code"],t["to_class"],
+                             round(t["area_km2"],6),"","",""])
+        writer.writerow([])
+        writer.writerow(["INDICADOR","VALOR"])
+        writer.writerow(["area_poligono_km2",round(r["region_km2"],6)])
+        writer.writerow(["area_observada_km2",round(r["total_km2"],6)])
+        writer.writerow(["area_no_observada_km2",round(r["no_observed_km2"],6)])
+        writer.writerow(["area_estable_km2",round(r["stable_km2"],6)])
+        writer.writerow(["area_cambiada_km2",round(r["changed_km2"],6)])
+        writer.writerow(["promedio_clases_distintas_por_pixel",round(r["classes_count_mean"],4)])
+        content = ("\ufeff" + out.getvalue()).encode("utf-8")
+        return StreamingResponse(io.BytesIO(content),media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition":"attachment; filename=DATOS_CLC_MAPBIOMAS_"+str(r["years"][0])+"_"+str(r["years"][-1])+".csv"})
+    except Exception as e:
+        raise HTTPException(status_code=500,detail=str(e))
+
+
 @app.post("/clc-descargar-pdf")
 def clc_descargar_pdf(datos: ConsultaMapa):
     """Informe cartográfico CLC con mapas, leyenda, estadísticas y transiciones."""
