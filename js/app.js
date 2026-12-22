@@ -330,6 +330,27 @@ function fusionarGeometrias(features) {
 let capaSatelitalGEE = null;
 let ultimaGeometriaConsultada = null;
 
+// Puente seguro para el Laboratorio Premium, limitado a la misma página de origen.
+window.GP_LAB_BRIDGE = {
+    getGeometry: () => ultimaGeometriaConsultada ? JSON.parse(JSON.stringify(ultimaGeometriaConsultada)) : null,
+    getSelection: () => ({
+        sensor: satelite?.value || "",
+        indice: indice?.value || "",
+        anioInicio: anioInicio?.value || "",
+        anioFinal: anioFinal?.value || ""
+    }),
+    showTile: (url) => {
+        if (!url || typeof url !== "string") return false;
+        if (capaSatelitalGEE && map.hasLayer(capaSatelitalGEE)) map.removeLayer(capaSatelitalGEE);
+        capaSatelitalGEE = L.tileLayer(url, {maxZoom: 18, attribution: "Google Earth Engine | GEOSPATIAL_PERU"}).addTo(map);
+        return true;
+    },
+    clearAnalysisTile: () => {
+        if (capaSatelitalGEE && map.hasLayer(capaSatelitalGEE)) map.removeLayer(capaSatelitalGEE);
+        capaSatelitalGEE = null;
+    }
+};
+
 if (btnConsultar) {
     btnConsultar.addEventListener("click", async () => {
         const isAmbiental = tipoConsulta && tipoConsulta.value === "conservacion";
