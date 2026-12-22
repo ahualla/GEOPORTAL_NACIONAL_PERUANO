@@ -772,6 +772,12 @@ def clc_multitemporal_zona(datos: ConsultaMapa):
         no_observed_km2 = max(0.0, region_km2 - total_km2)
         stable_km2 = float(stable_stats.get("area", 0) or 0) / 1e6
         changed_km2 = max(0.0, total_km2 - stable_km2)
+        distinct_classes = stack.updateMask(valid_all).reduce(ee.Reducer.countDistinct()).rename("classes_count")
+        diversity_stats = distinct_classes.reduceRegion(
+            reducer=ee.Reducer.mean(), geometry=region, scale=30,
+            maxPixels=1e10, bestEffort=True, tileScale=4
+        ).getInfo() or {}
+        mean_distinct_classes = float(diversity_stats.get("classes_count", 0) or 0)
 
         class_codes = list(CLC_LEGEND_C4.keys())
         class_colors = [CLC_LEGEND_C4[k][1] for k in class_codes]
@@ -786,6 +792,16 @@ def clc_multitemporal_zona(datos: ConsultaMapa):
             "min": 0, "max": max(1, len(years)-1),
             "palette": ["#1f8d49", "#f1c40f", "#d4271e"]
         })["tile_fetcher"].url_format
+        stable_vis = stable.selfMask().getMapId({
+            "min": 1, "max": 1, "palette": ["#1f8d49"]
+        })["tile_fetcher"].url_format
+        changed_vis = changed.selfMask().getMapId({
+            "min": 1, "max": 1, "palette": ["#d7191c"]
+        })["tile_fetcher"].url_format
+        diversity_vis = distinct_classes.getMapId({
+            "min": 1, "max": max(2, min(26, len(years))),
+            "palette": ["#ffffcc","#a1dab4","#41b6c4","#2c7fb8","#253494"]
+        })["tile_fetcher"].url_format
         return {
             "status": "success", "source": "MapBiomas Perú Colección 4",
             "asset_id": MAPBIOMAS_PERU_C4, "resolution_m": 30,
@@ -795,12 +811,15 @@ def clc_multitemporal_zona(datos: ConsultaMapa):
             "changed_area_km2": round(changed_km2, 4),
             "stable_percent": round((stable_km2 / total_km2 * 100) if total_km2 else 0, 2),
             "changed_percent": round((changed_km2 / total_km2 * 100) if total_km2 else 0, 2),
+            "mean_distinct_classes": round(mean_distinct_classes, 3),
             "classes_start": area_from, "classes_end": area_to,
             "transitions": transitions[:30],
             "class_codes": class_codes, "class_labels": [CLC_LEGEND_C4[k][0] for k in class_codes],
             "class_colors": class_colors,
             "start_tile_url": from_vis, "end_tile_url": to_vis,
             "change_count_tile_url": change_vis,
+            "stable_tile_url": stable_vis, "changed_tile_url": changed_vis,
+            "class_diversity_tile_url": diversity_vis,
             "methodology": "MapBiomas Perú Colección 4: clasificaciones anuales Landsat a 30 m; comparación de clases, conteo de cambios por píxel, áreas estables y matriz de transición."
         }
     except Exception as e:
