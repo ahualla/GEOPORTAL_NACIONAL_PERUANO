@@ -108,6 +108,7 @@ class DatosReportePDF(BaseModel):
     distrito: str = "No especificado"
     satelite: str = "Según año de adquisición"
     anio_final: int | None = None
+    nubosidad_max: int = Field(default=80, ge=0, le=100)
     resultados: Dict[str, Any] = Field(default_factory=dict)
     serie_temporal: list[Dict[str, Any]] = Field(default_factory=list)
     clasificacion: Dict[str, Any] = Field(default_factory=dict)
