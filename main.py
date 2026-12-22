@@ -461,7 +461,7 @@ def indicadores_ambientales_zona(datos: ConsultaMapa):
         inicio_serie=inicio_sensor.get(sensor_key,1984)
         for y in range(max(inicio_serie,year-4),year+1):
             try:
-                im=obtener_imagen_por_año(y,region,datos.satelite)
+                im=obtener_imagen_por_año(y,region,datos.satelite,datos.nubosidad_max)
                 ix=calcular_todos_los_indices(im,datos.indice,y,datos.satelite).rename("v")
                 val=ix.reduceRegion(ee.Reducer.mean(),region,int(im.get("scale_m").getInfo() or 30),maxPixels=1e9,bestEffort=True).get("v").getInfo()
                 if val is not None: temporal.append(float(val))
@@ -618,7 +618,7 @@ def descargar_mapa_png(datos: ConsultaMapa):
     """Entrega un mapa PNG renderizado por Earth Engine; no depende de capturas del navegador."""
     try:
         region = ee.Geometry(datos.geometria)
-        base = obtener_imagen_por_año(datos.anio, region, datos.satelite)
+        base = obtener_imagen_por_año(datos.anio, region, datos.satelite, datos.nubosidad_max)
         indice = calcular_todos_los_indices(base, datos.indice, datos.anio, datos.satelite).clip(region)
         paleta, vmin, vmax = obtener_paleta_y_rangos(datos.indice)
         url = indice.getThumbURL({
@@ -732,8 +732,8 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                 story.append(Spacer(1, 8))
             if len(years_for_maps) == 2:
                 ini, fin = years_for_maps
-                idx_ini = calcular_todos_los_indices(obtener_imagen_por_año(ini, region, datos.satelite), datos.indice, ini, datos.satelite)
-                idx_fin = calcular_todos_los_indices(obtener_imagen_por_año(fin, region, datos.satelite), datos.indice, fin, datos.satelite)
+                idx_ini = calcular_todos_los_indices(obtener_imagen_por_año(ini, region, datos.satelite, datos.nubosidad_max), datos.indice, ini, datos.satelite)
+                idx_fin = calcular_todos_los_indices(obtener_imagen_por_año(fin, region, datos.satelite, datos.nubosidad_max), datos.indice, fin, datos.satelite)
                 delta = idx_fin.subtract(idx_ini).rename("cambio").clip(region)
                 change_url = delta.getThumbURL({"region": region, "dimensions": 1400, "format": "png", "min": -0.3, "max": 0.3, "palette": ["#b91c1c", "#f8fafc", "#15803d"]})
                 change_response = requests.get(change_url, timeout=90)
