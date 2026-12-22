@@ -1016,6 +1016,33 @@ def clc_descargar_pdf(datos: ConsultaMapa):
         raise HTTPException(status_code=500,detail=str(e))
 
 
+
+@app.post("/premium-map-tiles")
+def premium_map_tiles(datos: ConsultaMapa):
+    """Devuelve capas cartográficas de inicio, final y diferencia para el análisis espectral."""
+    try:
+        geo = dict(datos.geometria)
+        year_end = int(geo.pop("_anio_final", datos.anio))
+        year_start = int(datos.anio)
+        region = ee.Geometry(geo)
+        base_start = obtener_imagen_por_año(year_start, region, datos.satelite, datos.nubosidad_max)
+        base_end = obtener_imagen_por_año(year_end, region, datos.satelite, datos.nubosidad_max)
+        image_start = calcular_todos_los_indices(base_start, datos.indice, year_start, datos.satelite).clip(region)
+        image_end = calcular_todos_los_indices(base_end, datos.indice, year_end, datos.satelite).clip(region)
+        palette, vmin, vmax = obtener_paleta_y_rangos(datos.indice)
+        start_tile = image_start.getMapId({"min":vmin,"max":vmax,"palette":palette})["tile_fetcher"].url_format
+        end_tile = image_end.getMapId({"min":vmin,"max":vmax,"palette":palette})["tile_fetcher"].url_format
+        delta_tile = None
+        if year_start != year_end:
+            delta = image_end.subtract(image_start).rename("delta")
+            delta_tile = delta.getMapId({"min":-0.3,"max":0.3,"palette":["b91c1c","f8fafc","15803d"]})["tile_fetcher"].url_format
+        return {"status":"success","year_start":year_start,"year_end":year_end,
+                "start_tile_url":start_tile,"end_tile_url":end_tile,
+                "delta_tile_url":delta_tile,"index":datos.indice}
+    except Exception as e:
+        raise HTTPException(status_code=500,detail=str(e))
+
+
 @app.post("/descargar-geotiff")
 def descargar_geotiff_indice(datos: ConsultaMapa):
     """Exporta el raster del índice seleccionado a GeoTIFF, conservando la máscara."""
