@@ -730,10 +730,6 @@ def clc_multitemporal_zona(datos: ConsultaMapa):
                 "area_km2": round(area, 4), "changed": origin != destination})
         transitions.sort(key=lambda x: x["area_km2"], reverse=True)
 
-        change_stats = pixel_area.rename("area").addBands(changed).reduceRegion(
-            reducer=ee.Reducer.sum().group(groupField=1, groupName="changed"),
-            geometry=region, scale=30, maxPixels=1e10, bestEffort=True, tileScale=4
-        ).getInfo() or {}
         stable_stats = pixel_area.rename("area").updateMask(stable).reduceRegion(
             reducer=ee.Reducer.sum(), geometry=region, scale=30,
             maxPixels=1e10, bestEffort=True, tileScale=4
