@@ -805,6 +805,239 @@ def clc_multitemporal_zona(datos: ConsultaMapa):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+
+def _clc_export_layers(datos):
+    """Construye las capas oficiales MapBiomas y métricas para exportación."""
+    if not GEE_CONECTADO:
+        raise RuntimeError("Google Earth Engine no está autenticado.")
+    year_start = int(datos.anio)
+    year_end = int(datos.geometria.get("_anio_final", year_start))
+    if year_start < 1985 or year_end > 2025 or year_start >= year_end:
+        raise ValueError("CLC MapBiomas Colección 4 requiere un intervalo válido entre 1985 y 2025.")
+    geo = dict(datos.geometria)
+    geo.pop("_anio_final", None)
+    region = ee.Geometry(geo)
+    years = list(range(year_start, year_end + 1))
+    band_names = ["classification_" + str(y) for y in years]
+    stack = ee.Image(MAPBIOMAS_PERU_C4).select(band_names).clip(region)
+    valid = stack.gt(0).And(stack.neq(27)).reduce(ee.Reducer.min()).eq(1)
+    first = stack.select(band_names[0]).rename("class_start").updateMask(valid)
+    last = stack.select(band_names[-1]).rename("class_end").updateMask(valid)
+    annual_changes = []
+    for i in range(len(band_names) - 1):
+        annual_changes.append(
+            stack.select(band_names[i]).neq(stack.select(band_names[i + 1]))
+            .rename("change_" + str(years[i + 1])).updateMask(valid)
+        )
+    changes = ee.ImageCollection.fromImages(annual_changes).sum().rename("change_count").updateMask(valid)
+    transition = first.multiply(1000).add(last).rename("transition_code").updateMask(valid)
+    stable = changes.eq(0).rename("stable").updateMask(valid)
+    distinct_classes = stack.updateMask(valid).reduce(ee.Reducer.countDistinct()).rename("classes_count")
+    area = ee.Image.pixelArea()
+    total = area.updateMask(valid).reduceRegion(
+        ee.Reducer.sum(), region, 30, maxPixels=1e10, bestEffort=True, tileScale=4
+    ).getInfo() or {}
+    region_area = area.reduceRegion(
+        ee.Reducer.sum(), region, 30, maxPixels=1e10, bestEffort=True, tileScale=4
+    ).getInfo() or {}
+    stable_area = area.updateMask(stable).reduceRegion(
+        ee.Reducer.sum(), region, 30, maxPixels=1e10, bestEffort=True, tileScale=4
+    ).getInfo() or {}
+    total_km2 = float(total.get("area", 0) or 0) / 1e6
+    region_km2 = float(region_area.get("area", 0) or 0) / 1e6
+    stable_km2 = float(stable_area.get("area", 0) or 0) / 1e6
+    start_areas = pixel_area_grouped(first, region)
+    end_areas = pixel_area_grouped(last, region)
+    trans_result = area.rename("area").addBands(transition).reduceRegion(
+        ee.Reducer.sum().group(groupField=1, groupName="transition_code"),
+        region, 30, maxPixels=1e10, bestEffort=True, tileScale=4
+    ).getInfo() or {}
+    transitions = []
+    for item in trans_result.get("groups", []):
+        code = int(item["transition_code"])
+        origin, destination = code // 1000, code % 1000
+        transitions.append({
+            "from_code": origin, "to_code": destination,
+            "from_class": CLC_LEGEND_C4.get(origin, ("Clase " + str(origin), ""))[0],
+            "to_class": CLC_LEGEND_C4.get(destination, ("Clase " + str(destination), ""))[0],
+            "area_km2": float(item["sum"]) / 1e6,
+            "changed": origin != destination
+        })
+    transitions.sort(key=lambda x: x["area_km2"], reverse=True)
+    distinct_mean = distinct_classes.reduceRegion(
+        ee.Reducer.mean(), region, 30, maxPixels=1e10, bestEffort=True, tileScale=4
+    ).getInfo() or {}
+    return {
+        "region": region, "years": years, "stack": stack, "valid": valid,
+        "first": first, "last": last, "changes": changes, "transition": transition,
+        "stable": stable, "distinct_classes": distinct_classes,
+        "total_km2": total_km2, "region_km2": region_km2,
+        "stable_km2": stable_km2, "changed_km2": max(0, total_km2-stable_km2),
+        "no_observed_km2": max(0, region_km2-total_km2),
+        "classes_count_mean": float(distinct_mean.get("classes_count", 0) or 0),
+        "start_areas": start_areas, "end_areas": end_areas,
+        "transitions": transitions
+    }
+
+
+def pixel_area_grouped(class_image, region):
+    result = ee.Image.pixelArea().rename("area").addBands(class_image.rename("class")).reduceRegion(
+        reducer=ee.Reducer.sum().group(groupField=1, groupName="class"),
+        geometry=region, scale=30, maxPixels=1e10, bestEffort=True, tileScale=4
+    ).getInfo() or {}
+    out = {}
+    for item in result.get("groups", []):
+        code = int(item["class"])
+        legend = CLC_LEGEND_C4.get(code, ("Clase " + str(code), "#808080"))
+        out[str(code)] = {"area_km2": float(item["sum"])/1e6, "label": legend[0], "color": legend[1]}
+    return out
+
+
+@app.post("/clc-descargar-geotiff")
+def clc_descargar_geotiff(datos: ConsultaMapa):
+    """Exporta un GeoTIFF multibanda de CLC y métricas de cambio a 30 m."""
+    try:
+        result = _clc_export_layers(datos)
+        export_image = ee.Image.cat([
+            result["first"], result["last"], result["transition"],
+            result["changes"], result["stable"].toByte(),
+            result["distinct_classes"].toByte()
+        ]).rename([
+            "CLC_inicio_" + str(result["years"][0]),
+            "CLC_final_" + str(result["years"][-1]),
+            "codigo_transicion_inicio_x_1000_mas_final",
+            "numero_cambios_entre_anios",
+            "area_estable_1_si_0_no",
+            "numero_clases_distintas_en_intervalo"
+        ]).clip(result["region"])
+        url = export_image.getDownloadURL({
+            "name": "GEOVISOR_PERU_CLC_" + str(result["years"][0]) + "_" + str(result["years"][-1]),
+            "scale": 30, "region": result["region"], "format": "GEO_TIFF",
+            "filePerBand": False
+        })
+        response = requests.get(url, timeout=180)
+        response.raise_for_status()
+        if not response.content[:4] in (b"II*\x00", b"MM\x00*"):
+            raise RuntimeError("Earth Engine no devolvió un GeoTIFF válido. Reduce el tamaño del área de estudio e inténtalo nuevamente.")
+        return StreamingResponse(
+            io.BytesIO(response.content), media_type="image/tiff",
+            headers={"Content-Disposition": "attachment; filename=GEOVISOR_PERU_CLC_" + str(result["years"][0]) + "_" + str(result["years"][-1]) + ".tif"}
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/clc-descargar-pdf")
+def clc_descargar_pdf(datos: ConsultaMapa):
+    """Informe cartográfico CLC con mapas, leyenda, estadísticas y transiciones."""
+    if not REPORTLAB_DISPONIBLE:
+        raise HTTPException(status_code=500, detail="ReportLab no está disponible en el servidor.")
+    try:
+        r = _clc_export_layers(datos)
+        region, years = r["region"], r["years"]
+        buffer = io.BytesIO()
+        doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=34, leftMargin=34, topMargin=38, bottomMargin=38)
+        styles = getSampleStyleSheet()
+        title = ParagraphStyle("CLCTitle", parent=styles["Title"], fontSize=19, leading=23, textColor=colors.HexColor("#123B35"), alignment=1, spaceAfter=8)
+        sub = ParagraphStyle("CLCSub", parent=styles["Heading2"], fontSize=11, textColor=colors.HexColor("#176B5B"), spaceBefore=12, spaceAfter=6)
+        normal = ParagraphStyle("CLCNormal", parent=styles["BodyText"], fontSize=8, leading=11, textColor=colors.HexColor("#334155"))
+        cell = ParagraphStyle("CLCCell", parent=normal, fontSize=7, leading=8)
+        safe = lambda v: html.escape(str(v if v is not None else "—"))
+        story = [
+            Paragraph("GEOVISOR PERÚ · INFORME CLC MULTITEMPORAL", title),
+            Paragraph("MapBiomas Perú · Colección 4 · Cobertura y uso del suelo", normal),
+            Paragraph("Periodo: <b>" + str(years[0]) + "–" + str(years[-1]) + "</b> · Resolución: <b>30 m</b> · Mapas anuales analizados: <b>" + str(len(years)) + "</b>", normal),
+            Paragraph("1. Indicadores territoriales", sub)
+        ]
+        metric_rows = [[Paragraph("<b>Indicador</b>",cell),Paragraph("<b>Resultado</b>",cell)]]
+        for label, value in [
+            ("Área total del polígono (km²)", r["region_km2"]),
+            ("Área con observación válida en todo el periodo (km²)", r["total_km2"]),
+            ("Área sin observación completa (km²)", r["no_observed_km2"]),
+            ("Área estable durante todo el intervalo (km²)", r["stable_km2"]),
+            ("Área con al menos una transición (km²)", r["changed_km2"]),
+            ("Estabilidad espacial (%)", (r["stable_km2"]/r["total_km2"]*100) if r["total_km2"] else 0),
+            ("Área transformada (%)", (r["changed_km2"]/r["total_km2"]*100) if r["total_km2"] else 0),
+            ("Promedio de clases distintas por píxel", r["classes_count_mean"])
+        ]:
+            metric_rows.append([Paragraph(safe(label),cell),Paragraph(safe(round(value,3)),cell)])
+        mt = Table(metric_rows, colWidths=[330,150], repeatRows=1)
+        mt.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#14532d")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f8fafc")]),("PADDING",(0,0),(-1,-1),5)]))
+        story.append(mt)
+        class_codes = list(CLC_LEGEND_C4.keys())
+        palette = [CLC_LEGEND_C4[k][1] for k in class_codes]
+        sequential = list(range(1,len(class_codes)+1))
+        map_specs = [
+            ("Mapa 1 · Cobertura y uso al inicio ("+str(years[0])+")",r["first"]),
+            ("Mapa 2 · Cobertura y uso al final ("+str(years[-1])+")",r["last"]),
+            ("Mapa 3 · Número de cambios por píxel",r["changes"]),
+            ("Mapa 4 · Áreas estables",r["stable"].toByte())
+        ]
+        story.append(Paragraph("2. Productos cartográficos", sub))
+        for caption, image in map_specs:
+            vis = image
+            if caption.startswith("Mapa 1") or caption.startswith("Mapa 2"):
+                vis = image.remap(class_codes,sequential,0)
+                params = {"region":region,"dimensions":1500,"format":"png","min":0,"max":len(class_codes),"palette":["000000"]+palette}
+            elif caption.startswith("Mapa 3"):
+                params = {"region":region,"dimensions":1500,"format":"png","min":0,"max":max(1,len(years)-1),"palette":["1f8d49","f1c40f","d4271e"]}
+            else:
+                params = {"region":region,"dimensions":1500,"format":"png","min":0,"max":1,"palette":["d4271e","1f8d49"]}
+            thumb = requests.get(vis.getThumbURL(params),timeout=120)
+            thumb.raise_for_status()
+            story.append(Paragraph(caption,normal))
+            story.append(ReportImage(io.BytesIO(thumb.content),width=500,height=260,kind="proportional"))
+            story.append(Spacer(1,6))
+        story.append(Paragraph("3. Superficie por clase: comparación inicial y final",sub))
+        class_rows = [[Paragraph("<b>Clase</b>",cell),Paragraph("<b>Inicial km²</b>",cell),Paragraph("<b>Final km²</b>",cell),Paragraph("<b>Δ km²</b>",cell)]]
+        all_codes = sorted(set(r["start_areas"]) | set(r["end_areas"]), key=lambda k: float(r["end_areas"].get(k,{}).get("area_km2",0)), reverse=True)
+        for code in all_codes:
+            a = r["start_areas"].get(code,{}).get("area_km2",0)
+            b = r["end_areas"].get(code,{}).get("area_km2",0)
+            label = r["end_areas"].get(code,r["start_areas"].get(code,{})).get("label","Clase "+code)
+            class_rows.append([Paragraph(safe(label),cell),Paragraph(safe(round(a,3)),cell),Paragraph(safe(round(b,3)),cell),Paragraph(safe(round(b-a,3)),cell)])
+        ct = Table(class_rows,colWidths=[230,80,80,80],repeatRows=1)
+        ct.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#176B5B")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.3,colors.HexColor("#cbd5e1")),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f8fafc")]),("PADDING",(0,0),(-1,-1),4)]))
+        story.append(ct)
+        story.append(Paragraph("4. Matriz de transiciones: principales cambios",sub))
+        trans_rows = [[Paragraph("<b>Clase inicial</b>",cell),Paragraph("<b>Clase final</b>",cell),Paragraph("<b>Área km²</b>",cell),Paragraph("<b>Tipo</b>",cell)]]
+        for t in r["transitions"][:35]:
+            trans_rows.append([Paragraph(safe(t["from_class"]),cell),Paragraph(safe(t["to_class"]),cell),Paragraph(safe(round(t["area_km2"],4)),cell),Paragraph("Cambio" if t["changed"] else "Estable",cell)])
+        tt=Table(trans_rows,colWidths=[155,155,75,75],repeatRows=1)
+        tt.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#92400e")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.3,colors.HexColor("#cbd5e1")),("PADDING",(0,0),(-1,-1),4)]))
+        story.append(tt)
+        story.append(Paragraph("5. Metodología, interpretación y limitaciones",sub))
+        story.append(Paragraph("Se utilizaron directamente los mapas anuales oficiales de MapBiomas Perú, Colección 4, basados en Landsat a 30 m. La metodología de la colección integra mosaicos anuales, variables espectrales, temporales, texturales y topográficas, clasificación Random Forest, posclasificación, integración y validación. Este informe realiza el análisis espacial de esos mapas para el polígono seleccionado; no reproduce ni sustituye el entrenamiento ni la validación del clasificador original. Para calcular estabilidad del intervalo se consideran únicamente píxeles con clases observadas y válidas durante todos los años seleccionados; la clase No observado se excluye de los cambios y se reporta por separado.",normal))
+        story.append(Paragraph("Fuente de datos: MapBiomas Perú, Colección 4.0. Asset: "+safe(MAPBIOMAS_PERU_C4)+". Cite MapBiomas Perú y la versión de colección al reutilizar los productos.",normal))
+        doc.build(story)
+        buffer.seek(0)
+        return StreamingResponse(buffer,media_type="application/pdf",headers={"Content-Disposition":"attachment; filename=INFORME_CLC_MAPBIOMAS_"+str(years[0])+"_"+str(years[-1])+".pdf"})
+    except Exception as e:
+        raise HTTPException(status_code=500,detail=str(e))
+
+
+@app.post("/descargar-geotiff")
+def descargar_geotiff_indice(datos: ConsultaMapa):
+    """Exporta el raster del índice seleccionado a GeoTIFF, conservando la máscara."""
+    try:
+        region = ee.Geometry(datos.geometria)
+        base = obtener_imagen_por_año(datos.anio, region, datos.satelite, datos.nubosidad_max)
+        image = calcular_todos_los_indices(base, datos.indice, datos.anio, datos.satelite).rename(datos.indice).clip(region)
+        url = image.getDownloadURL({
+            "name": "GEOVISOR_PERU_" + datos.indice + "_" + str(datos.anio),
+            "scale": int(base.get("scale_m").getInfo() or 30),
+            "region": region, "format": "GEO_TIFF", "filePerBand": False
+        })
+        response = requests.get(url,timeout=180)
+        response.raise_for_status()
+        if response.content[:4] not in (b"II*\x00",b"MM\x00*"):
+            raise RuntimeError("Earth Engine no devolvió un GeoTIFF válido. Reduce el área de estudio.")
+        return StreamingResponse(io.BytesIO(response.content),media_type="image/tiff",
+            headers={"Content-Disposition":"attachment; filename=GEOVISOR_PERU_"+datos.indice+"_"+str(datos.anio)+".tif"})
+    except Exception as e:
+        raise HTTPException(status_code=500,detail=str(e))
+
+
 @app.post("/descargar-png")
 def descargar_mapa_png(datos: ConsultaMapa):
     """Entrega un mapa PNG renderizado por Earth Engine; no depende de capturas del navegador."""
