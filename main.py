@@ -1008,7 +1008,8 @@ def clc_descargar_pdf(datos: ConsultaMapa):
             ("Mapa 1 · Cobertura y uso al inicio ("+str(years[0])+")",r["first"]),
             ("Mapa 2 · Cobertura y uso al final ("+str(years[-1])+")",r["last"]),
             ("Mapa 3 · Número de cambios por píxel",r["changes"]),
-            ("Mapa 4 · Áreas estables",r["stable"].toByte())
+            ("Mapa 4 · Áreas estables",r["stable"].toByte()),
+            ("Mapa 5 · Áreas con al menos una transición",r["changes"].gt(0).toByte())
         ]
         story.append(Paragraph("2. Productos cartográficos", sub))
         for caption, image in map_specs:
@@ -1018,14 +1019,33 @@ def clc_descargar_pdf(datos: ConsultaMapa):
                 params = {"region":region,"dimensions":1500,"format":"png","min":0,"max":len(class_codes),"palette":["000000"]+palette}
             elif caption.startswith("Mapa 3"):
                 params = {"region":region,"dimensions":1500,"format":"png","min":0,"max":max(1,len(years)-1),"palette":["1f8d49","f1c40f","d4271e"]}
-            else:
+            elif caption.startswith("Mapa 4"):
                 params = {"region":region,"dimensions":1500,"format":"png","min":0,"max":1,"palette":["d4271e","1f8d49"]}
+            else:
+                params = {"region":region,"dimensions":1500,"format":"png","min":0,"max":1,"palette":["000000","d7191c"]}
             thumb = requests.get(vis.getThumbURL(params),timeout=120)
             thumb.raise_for_status()
             story.append(Paragraph(caption,normal))
             story.append(ReportImage(io.BytesIO(thumb.content),width=500,height=260,kind="proportional"))
             story.append(Spacer(1,6))
-        story.append(Paragraph("3. Superficie por clase: comparación inicial y final",sub))
+        story.append(Paragraph("3. Leyenda temática MapBiomas Perú · Colección 4",sub))
+        legend_rows = []
+        legend_items = list(CLC_LEGEND_C4.items())
+        for i in range(0,len(legend_items),2):
+            row = []
+            for code, item in legend_items[i:i+2]:
+                row.extend([Paragraph(safe(str(code)+" · "+item[0]),cell),""])
+            while len(row)<4: row.extend(["",""])
+            legend_rows.append(row)
+        legend_table = Table(legend_rows,colWidths=[215,25,215,25])
+        legend_style=[("GRID",(0,0),(-1,-1),0.2,colors.HexColor("#dbe3ec")),("VALIGN",(0,0),(-1,-1),"MIDDLE"),("PADDING",(0,0),(-1,-1),3)]
+        for row_idx in range(len(legend_items)//2+len(legend_items)%2):
+            for col_idx, item_idx in enumerate([row_idx*2,row_idx*2+1]):
+                if item_idx < len(legend_items):
+                    legend_style.append(("BACKGROUND",(col_idx*2+1,row_idx),(col_idx*2+1,row_idx),colors.HexColor(legend_items[item_idx][1][1])))
+        legend_table.setStyle(TableStyle(legend_style))
+        story.append(legend_table)
+        story.append(Paragraph("4. Superficie por clase: comparación inicial y final",sub))
         class_rows = [[Paragraph("<b>Clase</b>",cell),Paragraph("<b>Inicial km²</b>",cell),Paragraph("<b>Final km²</b>",cell),Paragraph("<b>Δ km²</b>",cell)]]
         all_codes = sorted(set(r["start_areas"]) | set(r["end_areas"]), key=lambda k: float(r["end_areas"].get(k,{}).get("area_km2",0)), reverse=True)
         for code in all_codes:
@@ -1036,14 +1056,14 @@ def clc_descargar_pdf(datos: ConsultaMapa):
         ct = Table(class_rows,colWidths=[230,80,80,80],repeatRows=1)
         ct.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#176B5B")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.3,colors.HexColor("#cbd5e1")),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f8fafc")]),("PADDING",(0,0),(-1,-1),4)]))
         story.append(ct)
-        story.append(Paragraph("4. Matriz de transiciones: principales cambios",sub))
+        story.append(Paragraph("5. Matriz de transiciones: principales cambios",sub))
         trans_rows = [[Paragraph("<b>Clase inicial</b>",cell),Paragraph("<b>Clase final</b>",cell),Paragraph("<b>Área km²</b>",cell),Paragraph("<b>Tipo</b>",cell)]]
         for t in r["transitions"][:35]:
             trans_rows.append([Paragraph(safe(t["from_class"]),cell),Paragraph(safe(t["to_class"]),cell),Paragraph(safe(round(t["area_km2"],4)),cell),Paragraph("Cambio" if t["changed"] else "Estable",cell)])
         tt=Table(trans_rows,colWidths=[155,155,75,75],repeatRows=1)
         tt.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#92400e")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.3,colors.HexColor("#cbd5e1")),("PADDING",(0,0),(-1,-1),4)]))
         story.append(tt)
-        story.append(Paragraph("5. Metodología, interpretación y limitaciones",sub))
+        story.append(Paragraph("6. Metodología, interpretación y limitaciones",sub))
         story.append(Paragraph("Se utilizaron directamente los mapas anuales oficiales de MapBiomas Perú, Colección 4, basados en Landsat a 30 m. La metodología de la colección integra mosaicos anuales, variables espectrales, temporales, texturales y topográficas, clasificación Random Forest, posclasificación, integración y validación. Este informe realiza el análisis espacial de esos mapas para el polígono seleccionado; no reproduce ni sustituye el entrenamiento ni la validación del clasificador original. Para calcular estabilidad del intervalo se consideran únicamente píxeles con clases observadas y válidas durante todos los años seleccionados; la clase No observado se excluye de los cambios y se reporta por separado.",normal))
         story.append(Paragraph("Fuente de datos: MapBiomas Perú, Colección 4.0. Asset: "+safe(MAPBIOMAS_PERU_C4)+". Cite MapBiomas Perú y la versión de colección al reutilizar los productos.",normal))
         doc.build(story)
