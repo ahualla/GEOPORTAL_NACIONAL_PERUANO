@@ -125,8 +125,15 @@ def obtener_imagen_por_año(año, region_ee, satelite="auto", cloud_max=80):
         raise RuntimeError("Google Earth Engine no está autenticado.")
     año = int(año)
     sensor = (satelite or "auto").strip().lower()
-    if sensor == "auto":
-        sensor = "landsat 5" if año <= 1998 else ("landsat 7" if año <= 2012 else ("landsat 8" if año <= 2020 else "landsat 9"))
+    # Series continuas: se resuelve la misión concreta en función del año solicitado.
+    if sensor in ("auto", "landsat", "landsat serie", "landsat (serie completa)"):
+        if año < 1985 or año > 2026:
+            raise ValueError(f"La serie Landsat está disponible en este laboratorio entre 1985 y 2026; año solicitado: {año}.")
+        sensor = "landsat 5" if año <= 2011 else ("landsat 7" if año == 2012 else ("landsat 8" if año <= 2020 else "landsat 9"))
+    elif sensor in ("sentinel", "sentinel serie", "sentinel (serie óptica)"):
+        if año < 2015 or año > 2026:
+            raise ValueError(f"La serie Sentinel-2 está disponible desde 2015; año solicitado: {año}.")
+        sensor = "sentinel 2"
     ventanas = {
         "landsat 5": (1984, 2011), "landsat 7": (1999, 2024),
         "landsat 8": (2013, 2026), "landsat 9": (2021, 2026),
@@ -192,7 +199,7 @@ def obtener_imagen_por_año(año, region_ee, satelite="auto", cloud_max=80):
 
 def calcular_todos_los_indices(image, indice_nombre, año, sensor_override=None):
     ind=indice_nombre.upper()
-    sensor=(sensor_override or str(image.get("sensor").getInfo() or "")).lower()
+    sensor=str(image.get("sensor").getInfo() or sensor_override or "").lower()
     if sensor=="sentinel 1":
         vv=image.select("VV"); vh=image.select("VH")
         if ind=="VV": return vv.log10().multiply(10).rename("VV")
@@ -399,7 +406,7 @@ def resumen_indices_zona(datos: ConsultaMapa):
     try:
         region=ee.Geometry(datos.geometria)
         image=obtener_imagen_por_año(datos.anio,region,datos.satelite,datos.nubosidad_max)
-        sensor=str(datos.satelite).lower()
+        sensor=str(image.get("sensor").getInfo() or datos.satelite).lower()
         candidates=["NDVI","EVI","SAVI","GCI","MSAVI","ARVI","NDWI","MNDWI","NDMI","LSWI","NDSI","BAI","BSI","NBR","NDBI"]
         if sensor in ["landsat 5","landsat 7","landsat 8","landsat 9"]: candidates.append("LST")
         if sensor=="sentinel 2" or sensor=="sentinel 3": candidates.append("NDRE")
@@ -458,8 +465,8 @@ def indicadores_ambientales_zona(datos: ConsultaMapa):
         # Métricas de estabilidad y estrés como proxies de la serie del índice seleccionado.
         temporal=[]
         sensor_key=(datos.satelite or "auto").strip().lower()
-        inicio_sensor={"landsat 5":1984,"landsat 7":1999,"landsat 8":2013,"landsat 9":2021,"sentinel 1":2014,"sentinel 2":2015,"sentinel 3":2016}
-        inicio_serie=inicio_sensor.get(sensor_key,1984)
+        inicio_sensor={"landsat":1985,"landsat serie":1985,"landsat (serie completa)":1985,"sentinel":2015,"sentinel serie":2015,"sentinel (serie óptica)":2015,"landsat 5":1984,"landsat 7":1999,"landsat 8":2013,"landsat 9":2021,"sentinel 1":2014,"sentinel 2":2015,"sentinel 3":2016}
+        inicio_serie=inicio_sensor.get(sensor_key,1985 if sensor_key in ("auto","") else 1985)
         for y in range(max(inicio_serie,year-4),year+1):
             try:
                 im=obtener_imagen_por_año(y,region,datos.satelite,datos.nubosidad_max)
