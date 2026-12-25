@@ -256,7 +256,7 @@ def descargar_amc_pdf(req: AMCRequest):
         base_summary = ("<b>Análisis primario:</b> " + str(base.get("sensor", "N/D")) +
             " · " + str(base.get("indice", "N/D")) + " · " +
             str(base.get("anio_inicio", "N/D")) + "–" + str(base.get("anio_final", "N/D")) +
-            " · Nubosidad: " + str(base.get("nubosidad_max", "No aplica")) + "%")
+            " · Nubosidad: " + (str(base.get("nubosidad_max")) + "%" if base.get("nubosidad_max") is not None else "No aplica (radar o sin filtro)"))
         story = [Paragraph("GEOVISOR PERÚ · INFORME DE ANÁLISIS MULTICRITERIO", title),
                  Paragraph("<b>Objetivo:</b> " + req.objetivo.replace("_", " ") + " &nbsp;&nbsp; <b>Año CLC:</b> " + str(req.anio), body),
                  Paragraph(base_summary, body),
