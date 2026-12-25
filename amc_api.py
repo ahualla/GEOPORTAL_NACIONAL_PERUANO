@@ -197,11 +197,26 @@ def _criteria(region, year, objective, selected, analisis_base=None, scale=30):
         elif objective == "riesgo_deforestacion":
             base = clc.remap([3,4,5,6,11,12,51,82,66,70,9,15,21,35,40,24,30,25],
                              [1,0.9,0.8,0.9,0.75,0.7,0.75,0.75,0.8,0.6,0.65,0.55,0.65,0.8,0.6,0.3,0.9,0.6], 0).updateMask(clc.neq(0).And(clc.neq(27)))
+        elif objective == "conectividad_ecologica":
+            base = clc.remap([3,4,5,6,11,12,51,82,66,70,9,15,21,35,40,24,30,25],
+                             [1,0.95,0.9,0.95,0.9,0.85,0.9,0.9,0.95,0.85,0.45,0.4,0.35,0.4,0.35,0.05,0.05,0.1], 0).updateMask(clc.neq(0).And(clc.neq(27)))
+        elif objective == "aptitud_agroforestal":
+            base = clc.remap([3,4,5,6,11,12,51,82,66,70,9,15,21,35,40,24,30,25],
+                             [0.55,0.6,0.5,0.55,0.65,0.7,0.65,0.65,0.65,0.6,0.8,0.9,0.85,0.8,0.85,0.05,0.05,0.1], 0).updateMask(clc.neq(0).And(clc.neq(27)))
+        elif objective == "priorizacion_hidrica":
+            base = clc.remap([3,4,5,6,11,12,51,82,66,70,9,15,21,35,40,24,30,25,33,34],
+                             [0.75,0.8,0.75,0.8,1,1,0.9,0.9,0.9,0.9,0.35,0.3,0.25,0.3,0.25,0.05,0.05,0.1,1,1], 0).updateMask(clc.neq(0).And(clc.neq(27)))
+        elif objective == "degradacion_vegetal":
+            base = clc.remap([3,4,5,6,11,12,51,82,66,70,9,15,21,35,40,24,30,25],
+                             [0.15,0.15,0.2,0.15,0.1,0.1,0.15,0.15,0.1,0.2,0.7,0.8,0.8,0.7,0.8,0.95,0.95,0.9], 0).updateMask(clc.neq(0).And(clc.neq(27)))
+        elif objective == "presion_antropica":
+            base = clc.remap([3,4,5,6,11,12,51,82,66,70,9,15,21,35,40,24,30,25],
+                             [0.05,0.05,0.1,0.05,0.1,0.1,0.05,0.05,0.05,0.1,0.55,0.65,0.6,0.7,0.65,1,0.85,0.95], 0).updateMask(clc.neq(0).And(clc.neq(27)))
         out["clc"] = _safe_layer(base, "aptitud_clc")
     if "protected" in selected:
         pa = _sernanp_anp_collection(region).filterBounds(region)
         pa_img = ee.Image.constant(0).byte().paint(pa, 1).clip(region)
-        value = pa_img if objective in ("conservacion", "riesgo_deforestacion") else ee.Image.constant(1).subtract(pa_img)
+        value = pa_img if objective in ("conservacion", "riesgo_deforestacion", "conectividad_ecologica", "priorizacion_hidrica") else ee.Image.constant(1).subtract(pa_img)
         out["protected"] = _safe_layer(value, "areas_protegidas")
     if "urban" in selected:
         urban = (ee.ImageCollection("JRC/GHSL/P2023A/GHS_SMOD_V2-0")
@@ -211,7 +226,7 @@ def _criteria(region, year, objective, selected, analisis_base=None, scale=30):
             # Favorece zonas próximas al tejido urbano, pero no los píxeles ya urbanizados.
             distance_m = built.fastDistanceTransform(100).sqrt().multiply(1000)
             value = distance_m.divide(10000).multiply(-1).exp().multiply(ee.Image.constant(1).subtract(built))
-        elif objective == "riesgo_deforestacion":
+        elif objective in ("riesgo_deforestacion", "presion_antropica", "degradacion_vegetal"):
             distance_m = built.fastDistanceTransform(100).sqrt().multiply(1000)
             value = built.multiply(0.8).add(distance_m.divide(20000).multiply(-1).exp().multiply(0.2))
         else:
@@ -219,9 +234,9 @@ def _criteria(region, year, objective, selected, analisis_base=None, scale=30):
         out["urban"] = _safe_layer(value.clip(region), "presion_urbana")
     if "water" in selected:
         water = ee.Image("JRC/GSW1_4/GlobalSurfaceWater").select("occurrence").gte(50).unmask(0).clip(region)
-        if objective == "expansion_urbana":
+        if objective in ("expansion_urbana", "aptitud_agroforestal", "presion_antropica", "degradacion_vegetal"):
             value = ee.Image.constant(1).subtract(water)
-        elif objective == "restauracion":
+        elif objective in ("restauracion", "priorizacion_hidrica", "conectividad_ecologica"):
             value = water.multiply(0.8).add(0.2)
         else:
             value = water.multiply(0.65).add(0.35)
@@ -244,8 +259,8 @@ def _criteria(region, year, objective, selected, analisis_base=None, scale=30):
             valid = current.neq(27).And(current.neq(0))
             natural_end = current.remap(natural_ids, [1] * len(natural_ids), 0).eq(1)
             loss = ee.Image.constant(0).updateMask(valid)
-        if objective == "riesgo_deforestacion":
-            value = loss.toFloat().multiply(0.8).add(natural_end.toFloat().multiply(0.2))
+        if objective in ("riesgo_deforestacion", "degradacion_vegetal", "presion_antropica"):
+            value = loss.toFloat().multiply(0.8).add(natural_end.Not().toFloat().multiply(0.2))
         elif objective == "restauracion":
             value = loss.toFloat().multiply(0.9).add(ee.Image.constant(1).subtract(natural_end).toFloat().multiply(0.1))
         else:
@@ -262,7 +277,7 @@ def _criteria(region, year, objective, selected, analisis_base=None, scale=30):
     return out, primary_metadata
 
 def _build_result(req):
-    if req.objetivo not in ("conservacion", "restauracion", "expansion_urbana", "riesgo_deforestacion"):
+    if req.objetivo not in ("conservacion", "restauracion", "expansion_urbana", "riesgo_deforestacion", "conectividad_ecologica", "aptitud_agroforestal", "priorizacion_hidrica", "degradacion_vegetal", "presion_antropica"):
         raise ValueError("Objetivo AMC no reconocido.")
     if not isinstance(req.geometria, dict) or req.geometria.get("type") not in ("Polygon", "MultiPolygon", "GeometryCollection"):
         raise ValueError("La geometría AMC debe ser Polygon o MultiPolygon GeoJSON consultado en el geovisor.")
