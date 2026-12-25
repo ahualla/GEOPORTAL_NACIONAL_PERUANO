@@ -265,7 +265,18 @@ def descargar_amc_pdf(req: AMCRequest):
             ("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),
             ("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f8fafc")]),("PADDING",(0,0),(-1,-1),6)]))
         story.append(stat_table)
-        story.extend([Spacer(1, 10), Paragraph("2. Pesos aplicados", styles["Heading2"])])
+        story.extend([Spacer(1, 10), Paragraph("2. Distribución de clases de prioridad", styles["Heading2"])])
+        class_names = {1: "Muy baja", 2: "Baja", 3: "Media", 4: "Alta", 5: "Muy alta"}
+        class_rows = [["Clase", "Superficie (km²)"]]
+        for item in result["class_areas"]:
+            class_id = int(item.get("class_id", 0))
+            class_rows.append([str(class_id) + " · " + class_names.get(class_id, "Sin clase"), str(round(float(item.get("sum", 0)), 4))])
+        class_table = Table(class_rows, colWidths=[230, 230], repeatRows=1)
+        class_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#14532d")),
+            ("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),
+            ("PADDING",(0,0),(-1,-1),6)]))
+        story.append(class_table)
+        story.extend([Spacer(1, 10), Paragraph("3. Pesos aplicados", styles["Heading2"])])
         weight_rows = [["Criterio", "Peso normalizado (%)"]]
         for key, weight in result["weights"].items():
             weight_rows.append([key, str(round(weight * 100, 2))])
@@ -274,13 +285,13 @@ def descargar_amc_pdf(req: AMCRequest):
             ("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),
             ("PADDING",(0,0),(-1,-1),6)]))
         story.append(weight_table)
-        story.extend([Spacer(1, 10), Paragraph("3. Mapa del índice multicriterio", styles["Heading2"])])
+        story.extend([Spacer(1, 10), Paragraph("4. Mapa del índice multicriterio", styles["Heading2"])])
         thumb = result["score"].getThumbURL({"region": result["region"], "dimensions": 1400,
             "format": "png", "min": 0, "max": 1, "palette": ["#8b1e3f", "#d97736", "#f3d36b", "#8bcf8a", "#087f5b"]})
         image_response = requests.get(thumb, timeout=90)
         image_response.raise_for_status()
         story.append(ReportImage(io.BytesIO(image_response.content), width=500, height=270, kind="proportional"))
-        story.extend([Spacer(1, 10), Paragraph("4. Fuentes y limitaciones", styles["Heading2"])])
+        story.extend([Spacer(1, 10), Paragraph("5. Fuentes y limitaciones", styles["Heading2"])])
         for key in result["layers"]:
             story.append(Paragraph("<b>" + key + ":</b> " + SOURCES[key], body))
         story.append(Spacer(1, 6))
