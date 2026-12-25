@@ -382,7 +382,15 @@ def descargar_amc_pdf(req: AMCRequest):
                  Paragraph("<b>Objetivo:</b> " + req.objetivo.replace("_", " ") + " &nbsp;&nbsp; <b>Año CLC:</b> " + str(req.anio), body),
                  Paragraph(base_summary, body),
                  Paragraph("<b>Método:</b> Combinación lineal ponderada (WLC). Los pesos activos se normalizan para sumar 1.", body),
-                 Spacer(1, 10), Paragraph("1. Estadísticas del índice compuesto", styles["Heading2"])]
+                 Spacer(1, 10), Paragraph("1. Estadísticas del índice compuesto", styles["Heading2"])] 
+        primary_meta = result.get("primary_metadata")
+        if primary_meta:
+            story.append(Paragraph(
+                "<b>Criterio primario:</b> " + str(primary_meta["sensor"]) + " · " + str(primary_meta["indice"]) +
+                " · años muestreados: " + ", ".join(map(str, primary_meta["anios_muestreados"])) +
+                " · orientación: " + str(primary_meta["orientacion"]) +
+                " · P5: " + str(round(primary_meta["percentil_5"], 5)) +
+                " · P95: " + str(round(primary_meta["percentil_95"], 5)), body))
         stat_rows = [["Indicador", "Valor"],
                      ["Media", str(stats.get("indice_multicriterio_mean", "N/D"))],
                      ["Desviación estándar", str(stats.get("indice_multicriterio_stdDev", "N/D"))],
@@ -394,7 +402,16 @@ def descargar_amc_pdf(req: AMCRequest):
             ("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),
             ("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f8fafc")]),("PADDING",(0,0),(-1,-1),6)]))
         story.append(stat_table)
-        story.extend([Spacer(1, 10), Paragraph("2. Distribución de clases de prioridad", styles["Heading2"])])
+        story.extend([Spacer(1, 10), Paragraph("2. Cobertura válida por criterio", styles["Heading2"])])
+        coverage_rows = [["Criterio", "Píxeles válidos"]]
+        for key, count in result["criterion_coverage"].items():
+            coverage_rows.append([key, str(count)])
+        coverage_table = Table(coverage_rows, colWidths=[230, 230], repeatRows=1)
+        coverage_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1e3a8a")),
+            ("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),
+            ("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f8fafc")]),("PADDING",(0,0),(-1,-1),6)]))
+        story.append(coverage_table)
+        story.extend([Spacer(1, 10), Paragraph("3. Distribución de clases de prioridad", styles["Heading2"])])
         class_names = {1: "Muy baja", 2: "Baja", 3: "Media", 4: "Alta", 5: "Muy alta"}
         class_rows = [["Clase", "Superficie (km²)"]]
         for item in result["class_areas"]:
