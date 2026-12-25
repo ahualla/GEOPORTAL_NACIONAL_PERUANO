@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import time
 import math
+from datetime import datetime, timezone
 
 # --- VERIFICACIÓN Y CARGA DE REPORTLAB ---
 try:
@@ -1029,7 +1030,22 @@ def clc_descargar_pdf(datos: ConsultaMapa):
         r = _clc_export_layers(datos)
         region, years = r["region"], r["years"]
         buffer = io.BytesIO()
-        doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=34, leftMargin=34, topMargin=38, bottomMargin=38)
+        doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=34, leftMargin=34, topMargin=48, bottomMargin=44)
+        def page_chrome(canvas, document):
+            canvas.saveState()
+            width, height = A4
+            canvas.setStrokeColor(colors.HexColor("#dbe5e1"))
+            canvas.line(34, 34, width - 34, 34)
+            canvas.setFont("Helvetica", 7)
+            canvas.setFillColor(colors.HexColor("#64748b"))
+            canvas.drawString(34, 22, "GEOVISOR PERÚ · MapBiomas Perú Colección 4")
+            canvas.drawRightString(width - 34, 22, f"Página {document.page}")
+            if document.page > 1:
+                canvas.setFont("Helvetica-Bold", 7)
+                canvas.setFillColor(colors.HexColor("#176B5B"))
+                canvas.drawString(34, height - 25, "INFORME CLC MULTITEMPORAL · RESULTADOS Y TRAZABILIDAD")
+                canvas.line(34, height - 31, width - 34, height - 31)
+            canvas.restoreState()
         styles = getSampleStyleSheet()
         title = ParagraphStyle("CLCTitle", parent=styles["Title"], fontSize=19, leading=23, textColor=colors.HexColor("#123B35"), alignment=1, spaceAfter=8)
         sub = ParagraphStyle("CLCSub", parent=styles["Heading2"], fontSize=11, textColor=colors.HexColor("#176B5B"), spaceBefore=12, spaceAfter=6)
@@ -1040,6 +1056,8 @@ def clc_descargar_pdf(datos: ConsultaMapa):
             Paragraph("GEOVISOR PERÚ · INFORME CLC MULTITEMPORAL", title),
             Paragraph("MapBiomas Perú · Colección 4 · Cobertura y uso del suelo", normal),
             Paragraph("Periodo: <b>" + str(years[0]) + "–" + str(years[-1]) + "</b> · Resolución: <b>30 m</b> · Mapas anuales analizados: <b>" + str(len(years)) + "</b>", normal),
+            Paragraph("RESUMEN EJECUTIVO", sub),
+            Paragraph("Se comparan mapas anuales de cobertura y uso del suelo de MapBiomas Perú Colección 4. La estabilidad y las transiciones se calculan únicamente sobre píxeles con observación válida durante el intervalo completo; los sectores sin datos no se imputan como una clase ni se interpretan como estabilidad.", normal),
             Paragraph("1. Indicadores territoriales", sub)
         ]
         metric_rows = [[Paragraph("<b>Indicador</b>",cell),Paragraph("<b>Resultado</b>",cell)]]
@@ -1131,7 +1149,7 @@ def clc_descargar_pdf(datos: ConsultaMapa):
         story.append(ct)
         story.append(Paragraph("5. Matriz de transiciones: principales cambios",sub))
         trans_rows = [[Paragraph("<b>Clase inicial</b>",cell),Paragraph("<b>Clase final</b>",cell),Paragraph("<b>Área km²</b>",cell),Paragraph("<b>Tipo</b>",cell)]]
-        for t in r["transitions"][:35]:
+        for t in r["transitions"]:
             trans_rows.append([Paragraph(safe(t["from_class"]),cell),Paragraph(safe(t["to_class"]),cell),Paragraph(safe(round(t["area_km2"],4)),cell),Paragraph("Cambio" if t["changed"] else "Estable",cell)])
         tt=Table(trans_rows,colWidths=[155,155,75,75],repeatRows=1)
         tt.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#92400e")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.3,colors.HexColor("#cbd5e1")),("PADDING",(0,0),(-1,-1),4)]))
@@ -1139,7 +1157,7 @@ def clc_descargar_pdf(datos: ConsultaMapa):
         story.append(Paragraph("6. Metodología, interpretación y limitaciones",sub))
         story.append(Paragraph("Se utilizaron directamente los mapas anuales oficiales de MapBiomas Perú, Colección 4, basados en Landsat a 30 m. La metodología de la colección integra mosaicos anuales, variables espectrales, temporales, texturales y topográficas, clasificación Random Forest, posclasificación, integración y validación. Este informe realiza el análisis espacial de esos mapas para el polígono seleccionado; no reproduce ni sustituye el entrenamiento ni la validación del clasificador original. Para calcular estabilidad del intervalo se consideran únicamente píxeles con clases observadas y válidas durante todos los años seleccionados; la clase No observado se excluye de los cambios y se reporta por separado.",normal))
         story.append(Paragraph("Fuente de datos: MapBiomas Perú, Colección 4.0. Asset: "+safe(MAPBIOMAS_PERU_C4)+". Cite MapBiomas Perú y la versión de colección al reutilizar los productos.",normal))
-        doc.build(story)
+        doc.build(story, onFirstPage=page_chrome, onLaterPages=page_chrome)
         buffer.seek(0)
         return StreamingResponse(buffer,media_type="application/pdf",headers={"Content-Disposition":"attachment; filename=INFORME_CLC_MAPBIOMAS_"+str(years[0])+"_"+str(years[-1])+".pdf"})
     except Exception as e:
@@ -1224,6 +1242,22 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
         doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=38, leftMargin=38, topMargin=48, bottomMargin=45)
         story = []
         styles = getSampleStyleSheet()
+        def page_chrome(canvas, document):
+            canvas.saveState()
+            width, height = A4
+            canvas.setStrokeColor(colors.HexColor("#dbe5e1"))
+            canvas.line(38, 34, width - 38, 34)
+            canvas.setFont("Helvetica", 7)
+            canvas.setFillColor(colors.HexColor("#64748b"))
+            canvas.drawString(38, 22, "GEOVISOR PERÚ · Laboratorio de análisis espacial")
+            canvas.drawRightString(width - 38, 22, f"Página {document.page}")
+            if document.page > 1:
+                canvas.setFont("Helvetica-Bold", 7)
+                canvas.setFillColor(colors.HexColor("#176B5B"))
+                canvas.drawString(38, height - 25, "INFORME TÉCNICO · RESULTADOS Y TRAZABILIDAD")
+                canvas.setStrokeColor(colors.HexColor("#dbe5e1"))
+                canvas.line(38, height - 31, width - 38, height - 31)
+            canvas.restoreState()
         title = ParagraphStyle("GeoTitle", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=21, leading=25, alignment=1, textColor=colors.HexColor("#123B35"), spaceAfter=8)
         sub = ParagraphStyle("GeoSub", parent=styles["Heading2"], fontName="Helvetica-Bold", fontSize=11, textColor=colors.HexColor("#176B5B"), spaceBefore=13, spaceAfter=7)
         normal = ParagraphStyle("GeoNormal", parent=styles["BodyText"], fontName="Helvetica", fontSize=8.5, leading=12, textColor=colors.HexColor("#334155"))
@@ -1232,6 +1266,20 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
         safe = lambda value: html.escape(str(value if value is not None else "—"))
         story.append(Paragraph(f"<b>Área:</b> {safe(datos.departamento)} / {safe(datos.provincia)} / {safe(datos.distrito)}", normal))
         story.append(Paragraph(f"<b>Índice:</b> {safe(datos.indice.upper())} &nbsp;&nbsp; <b>Periodo:</b> {datos.anio}–{datos.anio_final or datos.anio} &nbsp;&nbsp; <b>Sensor:</b> {safe(datos.satelite)}", normal))
+        story.append(Paragraph("RESUMEN EJECUTIVO", sub))
+        try:
+            area_exec = float(r.get("area_km2")) if r.get("area_km2") is not None else None
+        except (TypeError, ValueError):
+            area_exec = None
+        try:
+            delta_exec = float(r.get("val_prom")) - float(r0.get("val_prom")) if r0 and r.get("val_prom") is not None and r0.get("val_prom") is not None else None
+        except (TypeError, ValueError):
+            delta_exec = None
+        executive = (f"Se evaluó <b>{safe(datos.indice.upper())}</b> en el área delimitada para el periodo <b>{datos.anio}–{datos.anio_final or datos.anio}</b>. "
+                     + (f"El área reportada es <b>{area_exec:,.3f} km²</b>. " if area_exec is not None else "El área no fue devuelta por el servicio estadístico. ")
+                     + (f"La diferencia entre las medias inicial y final es <b>{delta_exec:+.5f}</b>. " if delta_exec is not None else "")
+                     + "La interpretación depende del índice, sensor, máscara de calidad y cobertura espacial válida.")
+        story.append(Paragraph(executive, normal))
         story.append(Paragraph("1. Resultados estadísticos", sub))
         all_results = datos.resultados or {}
         r = all_results.get("final", all_results)
@@ -1260,6 +1308,56 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
         story.append(Paragraph("2. Evolución temporal", sub))
         serie = datos.serie_temporal or []
         if serie:
+            valid_series = []
+            for point in serie:
+                try:
+                    yy, vv = int(point.get("anio")), float(point.get("media"))
+                    if math.isfinite(vv):
+                        valid_series.append((yy, vv))
+                except (TypeError, ValueError):
+                    continue
+            if valid_series:
+                valid_series.sort(key=lambda item: item[0])
+                ys = [item[0] for item in valid_series]
+                vs = [item[1] for item in valid_series]
+                mean_v = sum(vs) / len(vs)
+                mean_y = sum(ys) / len(ys)
+                denom = sum((y - mean_y) ** 2 for y in ys)
+                ols_slope = sum((y - mean_y) * (v - mean_v) for y, v in valid_series) / denom if denom else None
+                pair_slopes = sorted((valid_series[j][1] - valid_series[i][1]) / (valid_series[j][0] - valid_series[i][0])
+                                     for i in range(len(valid_series)) for j in range(i + 1, len(valid_series))
+                                     if valid_series[j][0] != valid_series[i][0])
+                sen_slope = ((pair_slopes[len(pair_slopes)//2] if len(pair_slopes)%2 else
+                              (pair_slopes[len(pair_slopes)//2-1] + pair_slopes[len(pair_slopes)//2])/2)
+                             if pair_slopes else None)
+                kendall_s = sum((1 if valid_series[j][1] > valid_series[i][1] else -1 if valid_series[j][1] < valid_series[i][1] else 0)
+                                for i in range(len(valid_series)) for j in range(i + 1, len(valid_series)))
+                pairs = len(valid_series) * (len(valid_series)-1) // 2
+                tau = kendall_s / pairs if pairs else None
+                trend_rows = [[Paragraph("<b>Estadístico descriptivo</b>",cell),Paragraph("<b>Valor</b>",cell)],
+                              [Paragraph("Pendiente OLS anual",cell),Paragraph(safe(round(ols_slope,6)) if ols_slope is not None else "N/D",cell)],
+                              [Paragraph("Pendiente de Sen anual",cell),Paragraph(safe(round(sen_slope,6)) if sen_slope is not None else "N/D",cell)],
+                              [Paragraph("Kendall τ",cell),Paragraph(safe(round(tau,4)) if tau is not None else "N/D",cell)],
+                              [Paragraph("Años con valor válido",cell),Paragraph(str(len(valid_series)),cell)]]
+                trend_table = Table(trend_rows,colWidths=[260,240],repeatRows=1)
+                trend_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1e3a8a")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("PADDING",(0,0),(-1,-1),4)]))
+                story.append(trend_table)
+                story.append(Paragraph("OLS, Sen y Kendall τ son descriptores de tendencia; no se calcula significancia estadística ni se demuestra causalidad o atribución.", normal))
+                if len(valid_series) > 1:
+                    chart = Drawing(500, 150)
+                    vmin, vmax = min(vs), max(vs)
+                    span = vmax - vmin or 1.0
+                    left, bottom, width, height = 38, 28, 430, 95
+                    chart.add(Line(left,bottom,left+width,bottom,strokeColor=colors.HexColor("#94a3b8")))
+                    chart.add(Line(left,bottom,left,bottom+height,strokeColor=colors.HexColor("#94a3b8")))
+                    pts = [(left+(y-ys[0])/(ys[-1]-ys[0] or 1)*width,bottom+(v-vmin)/span*height) for y,v in valid_series]
+                    for k in range(1,len(pts)):
+                        chart.add(Line(pts[k-1][0],pts[k-1][1],pts[k][0],pts[k][1],strokeColor=colors.HexColor("#0f766e"),strokeWidth=2))
+                    for x,y in pts:
+                        chart.add(Rect(x-2,y-2,4,4,fillColor=colors.HexColor("#1d4ed8"),strokeColor=None))
+                    chart.add(String(left,bottom-14,str(ys[0]),fontSize=7,fillColor=colors.HexColor("#475569")))
+                    chart.add(String(left+width-18,bottom-14,str(ys[-1]),fontSize=7,fillColor=colors.HexColor("#475569")))
+                    story.append(chart)
             sr = [[Paragraph("<b>Año</b>",cell),Paragraph("<b>Media del índice</b>",cell)]]
             sr += [[Paragraph(safe(x.get("anio")),cell),Paragraph(safe(x.get("media")),cell)] for x in serie]
             st = Table(sr, colWidths=[120, 180], repeatRows=1)
@@ -1351,9 +1449,20 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                     story.append(Spacer(1, 6))
                 except Exception:
                     story.append(Paragraph(f"{caption}: imagen no disponible.", normal))
-        story.append(Paragraph("7. Metodología, fuentes y limitaciones", sub))
-        story.append(Paragraph("Los resultados corresponden a composiciones anuales de imágenes Landsat o Sentinel-2 según disponibilidad temporal, con máscaras de calidad y cálculo del índice espectral seleccionado. La comparación de cambio se calcula como valor del año final menos valor del año inicial. Las clases representan disminución, estabilidad y aumento del índice; no equivalen automáticamente a pérdida o ganancia de cobertura forestal para todos los índices.", normal))
-        doc.build(story)
+        story.append(Paragraph("7. Control de calidad y trazabilidad", sub))
+        quality_rows = [[Paragraph("<b>Control</b>",cell),Paragraph("<b>Resultado</b>",cell)]]
+        for label, key in [("Píxeles válidos","pixel_count"),("Escenas utilizadas","scene_count"),("Área evaluada (km²)","area_km2")]:
+            value = r.get(key)
+            quality_rows.append([Paragraph(label,cell),Paragraph(safe(value if value is not None else "No informado"),cell)])
+        fallback = r.get("cloud_filter_fallback")
+        quality_rows.append([Paragraph("Relajación del filtro de nubosidad",cell),Paragraph("Sí" if fallback else ("No" if fallback is False else "No informado"),cell)])
+        quality_table=Table(quality_rows,colWidths=[260,240],repeatRows=1)
+        quality_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#176B5B")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("PADDING",(0,0),(-1,-1),4)]))
+        story.append(quality_table)
+        story.append(Paragraph("8. Metodología, fuentes y limitaciones", sub))
+        story.append(Paragraph("Los resultados corresponden a composiciones anuales de imágenes satelitales según disponibilidad del sensor, con máscaras de calidad y cálculo del índice seleccionado. La comparación se calcula como valor final menos inicial. Las clases representan variación del índice; no equivalen automáticamente a pérdida o ganancia de cobertura forestal. Las áreas sin observación válida se mantienen como NoData y no se interpretan como cero. La escala de cálculo no incrementa la resolución nativa de los insumos.", normal))
+        story.append(Paragraph("Parámetros: " + safe(datos.satelite) + " · nubosidad máxima configurada: " + safe(datos.nubosidad_max) + "% · periodo: " + safe(datos.anio) + "–" + safe(datos.anio_final or datos.anio) + ". Generación UTC: " + datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), normal))
+        doc.build(story, onFirstPage=page_chrome, onLaterPages=page_chrome)
         buffer.seek(0)
         return StreamingResponse(buffer, media_type="application/pdf",
             headers={"Content-Disposition": f"attachment; filename=INFORME_{datos.indice.upper()}_{datos.anio}_{datos.anio_final or datos.anio}.pdf"})

@@ -17,6 +17,8 @@ try:
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as ReportImage
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib import colors
+    from reportlab.graphics.shapes import Drawing, String, Rect
+    import html
     PDF_AVAILABLE = True
 except ImportError:
     PDF_AVAILABLE = False
@@ -197,11 +199,26 @@ def _criteria(region, year, objective, selected, analisis_base=None, scale=30):
         elif objective == "riesgo_deforestacion":
             base = clc.remap([3,4,5,6,11,12,51,82,66,70,9,15,21,35,40,24,30,25],
                              [1,0.9,0.8,0.9,0.75,0.7,0.75,0.75,0.8,0.6,0.65,0.55,0.65,0.8,0.6,0.3,0.9,0.6], 0).updateMask(clc.neq(0).And(clc.neq(27)))
+        elif objective == "conectividad_ecologica":
+            base = clc.remap([3,4,5,6,11,12,51,82,66,70,9,15,21,35,40,24,30,25],
+                             [1,0.95,0.9,0.95,0.9,0.85,0.9,0.9,0.95,0.85,0.45,0.4,0.35,0.4,0.35,0.05,0.05,0.1], 0).updateMask(clc.neq(0).And(clc.neq(27)))
+        elif objective == "aptitud_agroforestal":
+            base = clc.remap([3,4,5,6,11,12,51,82,66,70,9,15,21,35,40,24,30,25],
+                             [0.55,0.6,0.5,0.55,0.65,0.7,0.65,0.65,0.65,0.6,0.8,0.9,0.85,0.8,0.85,0.05,0.05,0.1], 0).updateMask(clc.neq(0).And(clc.neq(27)))
+        elif objective == "priorizacion_hidrica":
+            base = clc.remap([3,4,5,6,11,12,51,82,66,70,9,15,21,35,40,24,30,25,33,34],
+                             [0.75,0.8,0.75,0.8,1,1,0.9,0.9,0.9,0.9,0.35,0.3,0.25,0.3,0.25,0.05,0.05,0.1,1,1], 0).updateMask(clc.neq(0).And(clc.neq(27)))
+        elif objective == "degradacion_vegetal":
+            base = clc.remap([3,4,5,6,11,12,51,82,66,70,9,15,21,35,40,24,30,25],
+                             [0.15,0.15,0.2,0.15,0.1,0.1,0.15,0.15,0.1,0.2,0.7,0.8,0.8,0.7,0.8,0.95,0.95,0.9], 0).updateMask(clc.neq(0).And(clc.neq(27)))
+        elif objective == "presion_antropica":
+            base = clc.remap([3,4,5,6,11,12,51,82,66,70,9,15,21,35,40,24,30,25],
+                             [0.05,0.05,0.1,0.05,0.1,0.1,0.05,0.05,0.05,0.1,0.55,0.65,0.6,0.7,0.65,1,0.85,0.95], 0).updateMask(clc.neq(0).And(clc.neq(27)))
         out["clc"] = _safe_layer(base, "aptitud_clc")
     if "protected" in selected:
         pa = _sernanp_anp_collection(region).filterBounds(region)
         pa_img = ee.Image.constant(0).byte().paint(pa, 1).clip(region)
-        value = pa_img if objective in ("conservacion", "riesgo_deforestacion") else ee.Image.constant(1).subtract(pa_img)
+        value = pa_img if objective in ("conservacion", "riesgo_deforestacion", "conectividad_ecologica", "priorizacion_hidrica") else ee.Image.constant(1).subtract(pa_img)
         out["protected"] = _safe_layer(value, "areas_protegidas")
     if "urban" in selected:
         urban = (ee.ImageCollection("JRC/GHSL/P2023A/GHS_SMOD_V2-0")
@@ -211,7 +228,7 @@ def _criteria(region, year, objective, selected, analisis_base=None, scale=30):
             # Favorece zonas próximas al tejido urbano, pero no los píxeles ya urbanizados.
             distance_m = built.fastDistanceTransform(100).sqrt().multiply(1000)
             value = distance_m.divide(10000).multiply(-1).exp().multiply(ee.Image.constant(1).subtract(built))
-        elif objective == "riesgo_deforestacion":
+        elif objective in ("riesgo_deforestacion", "presion_antropica", "degradacion_vegetal"):
             distance_m = built.fastDistanceTransform(100).sqrt().multiply(1000)
             value = built.multiply(0.8).add(distance_m.divide(20000).multiply(-1).exp().multiply(0.2))
         else:
@@ -219,9 +236,9 @@ def _criteria(region, year, objective, selected, analisis_base=None, scale=30):
         out["urban"] = _safe_layer(value.clip(region), "presion_urbana")
     if "water" in selected:
         water = ee.Image("JRC/GSW1_4/GlobalSurfaceWater").select("occurrence").gte(50).unmask(0).clip(region)
-        if objective == "expansion_urbana":
+        if objective in ("expansion_urbana", "aptitud_agroforestal", "presion_antropica", "degradacion_vegetal"):
             value = ee.Image.constant(1).subtract(water)
-        elif objective == "restauracion":
+        elif objective in ("restauracion", "priorizacion_hidrica", "conectividad_ecologica"):
             value = water.multiply(0.8).add(0.2)
         else:
             value = water.multiply(0.65).add(0.35)
@@ -244,8 +261,8 @@ def _criteria(region, year, objective, selected, analisis_base=None, scale=30):
             valid = current.neq(27).And(current.neq(0))
             natural_end = current.remap(natural_ids, [1] * len(natural_ids), 0).eq(1)
             loss = ee.Image.constant(0).updateMask(valid)
-        if objective == "riesgo_deforestacion":
-            value = loss.toFloat().multiply(0.8).add(natural_end.toFloat().multiply(0.2))
+        if objective in ("riesgo_deforestacion", "degradacion_vegetal", "presion_antropica"):
+            value = loss.toFloat().multiply(0.8).add(natural_end.Not().toFloat().multiply(0.2))
         elif objective == "restauracion":
             value = loss.toFloat().multiply(0.9).add(ee.Image.constant(1).subtract(natural_end).toFloat().multiply(0.1))
         else:
@@ -262,7 +279,7 @@ def _criteria(region, year, objective, selected, analisis_base=None, scale=30):
     return out, primary_metadata
 
 def _build_result(req):
-    if req.objetivo not in ("conservacion", "restauracion", "expansion_urbana", "riesgo_deforestacion"):
+    if req.objetivo not in ("conservacion", "restauracion", "expansion_urbana", "riesgo_deforestacion", "conectividad_ecologica", "aptitud_agroforestal", "priorizacion_hidrica", "degradacion_vegetal", "presion_antropica"):
         raise ValueError("Objetivo AMC no reconocido.")
     if not isinstance(req.geometria, dict) or req.geometria.get("type") not in ("Polygon", "MultiPolygon", "GeometryCollection"):
         raise ValueError("La geometría AMC debe ser Polygon o MultiPolygon GeoJSON consultado en el geovisor.")
@@ -295,18 +312,40 @@ def _build_result(req):
     area = ee.Image.pixelArea().divide(1e6).rename("km2").updateMask(score.mask()).reduceRegion(
         reducer=ee.Reducer.sum(), geometry=region, scale=req.escala, maxPixels=1e9, bestEffort=True).getInfo() or {}
     valid_km2 = float(area.get("km2") or 0)
+    criterion_stack = ee.Image.cat([image.rename(key) for key, image in layers.items()])
+    criterion_reducer = (ee.Reducer.mean()
+        .combine(ee.Reducer.stdDev(), "", True)
+        .combine(ee.Reducer.minMax(), "", True)
+        .combine(ee.Reducer.count(), "", True))
+    criterion_result = criterion_stack.reduceRegion(
+        reducer=criterion_reducer, geometry=region, scale=req.escala,
+        maxPixels=1e9, bestEffort=True, tileScale=4
+    ).getInfo() or {}
     criterion_coverage = {}
-    for key, image in layers.items():
-        count_result = image.reduceRegion(
-            reducer=ee.Reducer.count(), geometry=region, scale=req.escala,
-            maxPixels=1e9, bestEffort=True, tileScale=4
-        ).getInfo() or {}
-        criterion_coverage[key] = int(count_result.get(image.bandNames().get(0).getInfo()) or 0)
+    criterion_diagnostics = {}
+    for key in layers:
+        count = int(criterion_result.get(key + "_count") or 0)
+        mean_value = criterion_result.get(key + "_mean")
+        criterion_coverage[key] = count
+        criterion_diagnostics[key] = {
+            "media": float(mean_value) if mean_value is not None else None,
+            "desviacion": float(criterion_result[key + "_stdDev"]) if criterion_result.get(key + "_stdDev") is not None else None,
+            "minimo": float(criterion_result[key + "_min"]) if criterion_result.get(key + "_min") is not None else None,
+            "maximo": float(criterion_result[key + "_max"]) if criterion_result.get(key + "_max") is not None else None,
+            "pixeles_validos": count,
+            "peso_normalizado": weights[key],
+            "contribucion_media_ponderada": float(mean_value) * weights[key] if mean_value is not None else None
+        }
     score_count_result = score.reduceRegion(
         reducer=ee.Reducer.count(), geometry=region, scale=req.escala,
         maxPixels=1e9, bestEffort=True, tileScale=4
     ).getInfo() or {}
     score_count = int(score_count_result.get("indice_multicriterio") or 0)
+    aoi_count_result = ee.Image.constant(1).rename("aoi_pixel").clip(region).reduceRegion(
+        reducer=ee.Reducer.count(), geometry=region, scale=req.escala,
+        maxPixels=1e9, bestEffort=True, tileScale=4
+    ).getInfo() or {}
+    aoi_pixel_count = int(aoi_count_result.get("aoi_pixel") or 0)
     grouped = ee.Image.pixelArea().divide(1e6).rename("area_km2").addBands(classes.rename("class_id")).reduceRegion(
         reducer=ee.Reducer.sum().group(groupField=1, groupName="class_id"),
         geometry=region, scale=req.escala, maxPixels=1e9, bestEffort=True).getInfo() or {}
@@ -314,7 +353,7 @@ def _build_result(req):
     return {"region": region, "score": score, "stack": stack, "tiles": tiles, "map_url": vis,
             "class_url": class_vis, "stats": stats, "valid_km2": valid_km2, "weights": weights,
             "class_areas": class_areas, "layers": layers,
-            "criterion_coverage": criterion_coverage, "score_count": score_count,
+            "criterion_coverage": criterion_coverage, "criterion_diagnostics": criterion_diagnostics, "score_count": score_count, "aoi_pixel_count": aoi_pixel_count,
             "primary_metadata": primary_metadata}
 
 @router.post("/amc/analizar")
@@ -335,8 +374,12 @@ def analizar_amc(req: AMCRequest):
                 "criterio_primario": result.get("primary_metadata"),
                 "areas_por_clase": result["class_areas"],
                 "calidad_datos": {
+                    "pixeles_totales_aoi": result["aoi_pixel_count"],
                     "pixeles_validos_indice": result["score_count"],
+                    "cobertura_valida_indice_pct": round(result["score_count"] / result["aoi_pixel_count"] * 100, 2) if result["aoi_pixel_count"] else None,
                     "pixeles_validos_por_criterio": result["criterion_coverage"],
+                    "cobertura_por_criterio_pct": {key: round(count / result["aoi_pixel_count"] * 100, 2) if result["aoi_pixel_count"] else None for key, count in result["criterion_coverage"].items()},
+                    "diagnostico_criterios": result["criterion_diagnostics"],
                     "criterios_seleccionados": list(result["layers"].keys()),
                     "regla_nodata": "El índice compuesto conserva únicamente píxeles con datos válidos en todos los criterios activos; no se imputan ausencias como cero."
                 },
@@ -363,86 +406,172 @@ def descargar_amc_geotiff(req: AMCRequest):
 
 @router.post("/amc/descargar-pdf")
 def descargar_amc_pdf(req: AMCRequest):
+    """Informe técnico reproducible del AMC con mapas, pesos, cobertura y limitaciones."""
     if not PDF_AVAILABLE:
         raise HTTPException(status_code=500, detail="El servicio PDF no está disponible en el backend.")
     try:
         result = _build_result(req)
         stats = result["stats"]
         buffer = io.BytesIO()
-        doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=38, leftMargin=38, topMargin=42, bottomMargin=42)
+        doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=38, leftMargin=38, topMargin=48, bottomMargin=44)
         styles = getSampleStyleSheet()
-        title = ParagraphStyle("AMCTitle", parent=styles["Title"], fontSize=18, leading=22, textColor=colors.HexColor("#163b35"), spaceAfter=10)
-        body = ParagraphStyle("AMCBody", parent=styles["BodyText"], fontSize=8.5, leading=12, textColor=colors.HexColor("#334155"))
+        safe = lambda value: html.escape(str(value if value is not None else "—"))
+        title = ParagraphStyle("AMCTitlePremium", parent=styles["Title"], fontSize=20, leading=24, alignment=1, textColor=colors.HexColor("#123B35"), spaceAfter=9)
+        body = ParagraphStyle("AMCBodyPremium", parent=styles["BodyText"], fontSize=8.2, leading=11.5, textColor=colors.HexColor("#334155"))
+        small = ParagraphStyle("AMCSmallPremium", parent=body, fontSize=7.2, leading=9)
+        heading = ParagraphStyle("AMCHeadingPremium", parent=styles["Heading2"], fontSize=12, leading=15, textColor=colors.HexColor("#176B5B"), spaceBefore=12, spaceAfter=6)
+        def page_chrome(canvas, document):
+            canvas.saveState()
+            width, height = A4
+            canvas.setStrokeColor(colors.HexColor("#dbe5e1"))
+            canvas.line(38, 34, width - 38, 34)
+            canvas.setFont("Helvetica", 7)
+            canvas.setFillColor(colors.HexColor("#64748b"))
+            canvas.drawString(38, 22, "GEOVISOR PERÚ · Laboratorio de análisis multicriterio")
+            canvas.drawRightString(width - 38, 22, f"Página {document.page}")
+            if document.page > 1:
+                canvas.setFont("Helvetica-Bold", 7)
+                canvas.setFillColor(colors.HexColor("#176B5B"))
+                canvas.drawString(38, height - 25, "INFORME TÉCNICO AMC · MÉTODO, RESULTADOS Y CALIDAD")
+                canvas.setStrokeColor(colors.HexColor("#dbe5e1"))
+                canvas.line(38, height - 31, width - 38, height - 31)
+            canvas.restoreState()
         base = req.analisis_base or {}
-        base_summary = ("<b>Análisis primario:</b> " + str(base.get("sensor", "N/D")) +
-            " · " + str(base.get("indice", "N/D")) + " · " +
-            str(base.get("anio_inicio", "N/D")) + "–" + str(base.get("anio_final", "N/D")) +
-            " · Nubosidad: " + (str(base.get("nubosidad_max")) + "%" if base.get("nubosidad_max") is not None else "No aplica (radar o sin filtro)"))
-        story = [Paragraph("GEOVISOR PERÚ · INFORME DE ANÁLISIS MULTICRITERIO", title),
-                 Paragraph("<b>Objetivo:</b> " + req.objetivo.replace("_", " ") + " &nbsp;&nbsp; <b>Año CLC:</b> " + str(req.anio), body),
-                 Paragraph(base_summary, body),
-                 Paragraph("<b>Método:</b> Combinación lineal ponderada (WLC). Los pesos activos se normalizan para sumar 1.", body),
-                 Spacer(1, 10), Paragraph("1. Estadísticas del índice compuesto", styles["Heading2"])] 
         primary_meta = result.get("primary_metadata")
-        if primary_meta:
-            story.append(Paragraph(
-                "<b>Criterio primario:</b> " + str(primary_meta["sensor"]) + " · " + str(primary_meta["indice"]) +
-                " · años muestreados: " + ", ".join(map(str, primary_meta["anios_muestreados"])) +
-                " · orientación: " + str(primary_meta["orientacion"]) +
-                " · P5: " + str(round(primary_meta["percentil_5"], 5)) +
-                " · P95: " + str(round(primary_meta["percentil_95"], 5)), body))
-        stat_rows = [["Indicador", "Valor"],
-                     ["Media", str(stats.get("indice_multicriterio_mean", "N/D"))],
-                     ["Desviación estándar", str(stats.get("indice_multicriterio_stdDev", "N/D"))],
-                     ["Mínimo", str(stats.get("indice_multicriterio_min", "N/D"))],
-                     ["Máximo", str(stats.get("indice_multicriterio_max", "N/D"))],
-                     ["Área válida (km²)", str(round(result["valid_km2"], 4))]]
-        stat_table = Table(stat_rows, colWidths=[230, 230], repeatRows=1)
-        stat_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#14532d")),
-            ("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),
-            ("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f8fafc")]),("PADDING",(0,0),(-1,-1),6)]))
+        objective_labels = {
+            "conservacion":"Conservación de ecosistemas", "restauracion":"Restauración ecológica",
+            "expansion_urbana":"Aptitud urbana exploratoria", "riesgo_deforestacion":"Presión/riesgo histórico de deforestación",
+            "conectividad_ecologica":"Continuidad ecológica (proxy)", "aptitud_agroforestal":"Aptitud agroforestal exploratoria",
+            "priorizacion_hidrica":"Priorización para conservación hídrica", "degradacion_vegetal":"Degradación de cobertura vegetal",
+            "presion_antropica":"Presión antrópica territorial"
+        }
+        story = [
+            Paragraph("GEOVISOR PERÚ", title),
+            Paragraph("INFORME TÉCNICO · ANÁLISIS MULTICRITERIO ESPACIAL", heading),
+            Paragraph("<b>Objetivo:</b> " + safe(objective_labels.get(req.objetivo, req.objetivo)) +
+                      " &nbsp;&nbsp; <b>Año MapBiomas:</b> " + str(req.anio) +
+                      " &nbsp;&nbsp; <b>Escala de cálculo:</b> " + str(req.escala) + " m", body),
+            Paragraph("<b>Contexto primario:</b> " + safe(base.get("sensor", "No heredado")) + " · " +
+                      safe(base.get("indice", "No aplica")) + " · " + safe(base.get("anio_inicio", "—")) + "–" +
+                      safe(base.get("anio_final", "—")) + " · nubosidad máxima: " +
+                      (safe(base.get("nubosidad_max")) + "%" if base.get("nubosidad_max") is not None else "No aplica/no informado"), body),
+            Spacer(1, 8),
+            Paragraph("RESUMEN EJECUTIVO", heading),
+            Paragraph("El modelo integra " + str(len(result["layers"])) + " criterios mediante combinación lineal ponderada (WLC). " +
+                      "La puntuación expresa prioridad relativa dentro del área evaluada y depende de los criterios, ponderaciones, " +
+                      "fuentes y máscaras seleccionadas. No es una probabilidad ni una categoría normativa.", body),
+            Paragraph("1. Resultados globales", heading)
+        ]
+        stat_rows = [["Indicador", "Resultado"],
+                     ["Media del índice (0–1)", safe(stats.get("indice_multicriterio_mean"))],
+                     ["Desviación estándar", safe(stats.get("indice_multicriterio_stdDev"))],
+                     ["Mínimo / máximo", safe(stats.get("indice_multicriterio_min")) + " / " + safe(stats.get("indice_multicriterio_max"))],
+                     ["Superficie válida (km²)", f'{result["valid_km2"]:,.4f}'],
+                     ["Píxeles válidos del compuesto", str(result["score_count"])],
+                     ["Cobertura válida del AOI (%)", f'{(result["score_count"] / result["aoi_pixel_count"] * 100):.2f}' if result["aoi_pixel_count"] else "N/D"]]
+        stat_table = Table(stat_rows, colWidths=[250, 210], repeatRows=1)
+        stat_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#14532d")),("TEXTCOLOR",(0,0),(-1,0),colors.white),
+            ("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f8fafc")]),
+            ("VALIGN",(0,0),(-1,-1),"MIDDLE"),("PADDING",(0,0),(-1,-1),5)]))
         story.append(stat_table)
-        story.extend([Spacer(1, 10), Paragraph("2. Cobertura válida por criterio", styles["Heading2"])])
-        coverage_rows = [["Criterio", "Píxeles válidos"]]
-        for key, count in result["criterion_coverage"].items():
-            coverage_rows.append([key, str(count)])
-        coverage_table = Table(coverage_rows, colWidths=[230, 230], repeatRows=1)
-        coverage_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1e3a8a")),
-            ("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),
-            ("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f8fafc")]),("PADDING",(0,0),(-1,-1),6)]))
-        story.append(coverage_table)
-        story.extend([Spacer(1, 10), Paragraph("3. Distribución de clases de prioridad", styles["Heading2"])])
-        class_names = {1: "Muy baja", 2: "Baja", 3: "Media", 4: "Alta", 5: "Muy alta"}
-        class_rows = [["Clase", "Superficie (km²)"]]
-        for item in result["class_areas"]:
-            class_id = int(item.get("class_id", 0))
-            class_rows.append([str(class_id) + " · " + class_names.get(class_id, "Sin clase"), str(round(float(item.get("sum", 0)), 4))])
-        class_table = Table(class_rows, colWidths=[230, 230], repeatRows=1)
-        class_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#14532d")),
-            ("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),
-            ("PADDING",(0,0),(-1,-1),6)]))
-        story.append(class_table)
-        story.extend([Spacer(1, 10), Paragraph("3. Pesos aplicados", styles["Heading2"])])
-        weight_rows = [["Criterio", "Peso normalizado (%)"]]
+        if primary_meta:
+            story.extend([Spacer(1, 5), Paragraph("<b>Variable primaria:</b> " + safe(primary_meta.get("sensor")) +
+                " · " + safe(primary_meta.get("indice")) + " · años muestreados: " +
+                safe(", ".join(map(str, primary_meta.get("anios_muestreados", [])))) +
+                " · orientación: " + safe(primary_meta.get("orientacion")) +
+                " · rango P5–P95: " + safe(round(primary_meta.get("percentil_5", 0), 5)) +
+                "–" + safe(round(primary_meta.get("percentil_95", 0), 5)), small)])
+        story.append(Paragraph("2. Ponderaciones y contribución relativa", heading))
+        weight_rows = [["Criterio", "Peso (%)"]]
         for key, weight in result["weights"].items():
-            weight_rows.append([key, str(round(weight * 100, 2))])
-        weight_table = Table(weight_rows, colWidths=[230, 230], repeatRows=1)
-        weight_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1e3a8a")),
-            ("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),
-            ("PADDING",(0,0),(-1,-1),6)]))
-        story.append(weight_table)
-        story.extend([Spacer(1, 10), Paragraph("4. Mapa del índice multicriterio", styles["Heading2"])])
-        thumb = result["score"].getThumbURL({"region": result["region"], "dimensions": 1400,
-            "format": "png", "min": 0, "max": 1, "palette": ["#8b1e3f", "#d97736", "#f3d36b", "#8bcf8a", "#087f5b"]})
+            weight_rows.append([safe(key), f"{weight * 100:.2f}"])
+        wt = Table(weight_rows, colWidths=[250, 210], repeatRows=1)
+        wt.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1e3a8a")),("TEXTCOLOR",(0,0),(-1,0),colors.white),
+            ("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("PADDING",(0,0),(-1,-1),4)]))
+        story.append(wt)
+        weight_chart = Drawing(460, max(60, 22 * len(result["weights"]) + 12))
+        for i, (key, weight) in enumerate(result["weights"].items()):
+            y = weight_chart.height - 18 - i * 22
+            weight_chart.add(String(0, y + 3, str(key)[:24], fontSize=7, fillColor=colors.HexColor("#334155")))
+            weight_chart.add(Rect(145, y, 260 * weight, 10, fillColor=colors.HexColor("#0f766e"), strokeColor=None))
+            weight_chart.add(String(412, y + 2, f"{weight*100:.1f}%", fontSize=7, fillColor=colors.HexColor("#334155")))
+        story.append(weight_chart)
+        story.append(Paragraph("3. Calidad y cobertura de datos", heading))
+        coverage_rows = [["Criterio", "Píxeles válidos", "Cobertura relativa*"]]
+        for key, count in result["criterion_coverage"].items():
+            pct = (count / result["aoi_pixel_count"] * 100) if result["aoi_pixel_count"] else None
+            coverage_rows.append([safe(key), f"{count:,}", (f"{pct:.1f}%" if pct is not None else "N/D")])
+        coverage_table = Table(coverage_rows, colWidths=[160, 140, 160], repeatRows=1)
+        coverage_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#176B5B")),("TEXTCOLOR",(0,0),(-1,0),colors.white),
+            ("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f8fafc")]),
+            ("PADDING",(0,0),(-1,-1),4)]))
+        story.append(coverage_table)
+        story.append(Paragraph("*La cobertura es el porcentaje de píxeles válidos del criterio respecto al total de píxeles muestreados del AOI a la escala de cálculo. No representa precisión temática ni resolución nativa.", small))
+        story.append(Paragraph("Diagnóstico estadístico por criterio", body))
+        diagnostic_rows = [["Criterio", "Media", "Desv. est.", "Peso (%)", "Contribución"]]
+        for key, item in result["criterion_diagnostics"].items():
+            diagnostic_rows.append([safe(key), safe(round(item["media"],4) if item["media"] is not None else "N/D"),
+                safe(round(item["desviacion"],4) if item["desviacion"] is not None else "N/D"),
+                f'{item["peso_normalizado"]*100:.1f}',
+                safe(round(item["contribucion_media_ponderada"],4) if item["contribucion_media_ponderada"] is not None else "N/D")])
+        diagnostic_table = Table(diagnostic_rows, colWidths=[125,75,85,75,100], repeatRows=1)
+        diagnostic_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1e3a8a")),("TEXTCOLOR",(0,0),(-1,0),colors.white),
+            ("GRID",(0,0),(-1,-1),0.3,colors.HexColor("#cbd5e1")),("PADDING",(0,0),(-1,-1),3)]))
+        story.append(diagnostic_table)
+        story.append(Paragraph("La contribución media ponderada es el producto entre la media espacial del criterio y su peso normalizado. Es un resumen descriptivo; no equivale a importancia causal ni a una medida de sensibilidad del modelo.", small))
+        story.append(Paragraph("4. Distribución espacial por clases", heading))
+        class_names = {1:"Muy baja",2:"Baja",3:"Media",4:"Alta",5:"Muy alta"}
+        total_class_area = sum(float(item.get("sum", 0) or 0) for item in result["class_areas"])
+        class_rows = [["Clase de prioridad", "Área (km²)", "Área válida (%)"]]
+        for item in sorted(result["class_areas"], key=lambda x: int(x.get("class_id", 0))):
+            cid = int(item.get("class_id", 0))
+            area = float(item.get("sum", 0) or 0)
+            class_rows.append([f"{cid} · {class_names.get(cid, 'Sin clase')}", f"{area:,.4f}",
+                               f"{area/total_class_area*100:.2f}%" if total_class_area else "N/D"])
+        ct = Table(class_rows, colWidths=[190, 130, 140], repeatRows=1)
+        ct.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#14532d")),("TEXTCOLOR",(0,0),(-1,0),colors.white),
+            ("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("PADDING",(0,0),(-1,-1),4)]))
+        story.append(ct)
+        class_chart = Drawing(460, 90)
+        colors_by_class = ["#8b1e3f","#d97736","#f3d36b","#8bcf8a","#087f5b"]
+        for cid in range(1,6):
+            item = next((x for x in result["class_areas"] if int(x.get("class_id",0)) == cid), {})
+            area = float(item.get("sum",0) or 0)
+            pct = area / total_class_area if total_class_area else 0
+            y = 65 - (cid-1)*13
+            class_chart.add(String(0,y+2,class_names[cid],fontSize=7,fillColor=colors.HexColor("#334155")))
+            class_chart.add(Rect(95,y,300*pct,8,fillColor=colors.HexColor(colors_by_class[cid-1]),strokeColor=None))
+            class_chart.add(String(405,y+1,f"{pct*100:.1f}%",fontSize=7,fillColor=colors.HexColor("#334155")))
+        story.append(class_chart)
+        story.append(Paragraph("5. Mapa principal del índice multicriterio", heading))
+        thumb = result["score"].getThumbURL({"region": result["region"], "dimensions": 1500, "format": "png",
+            "min": 0, "max": 1, "palette": PALETTE})
         image_response = requests.get(thumb, timeout=90)
         image_response.raise_for_status()
-        story.append(ReportImage(io.BytesIO(image_response.content), width=500, height=270, kind="proportional"))
-        story.extend([Spacer(1, 10), Paragraph("5. Fuentes y limitaciones", styles["Heading2"])])
+        story.append(ReportImage(io.BytesIO(image_response.content), width=500, height=280, kind="proportional"))
+        class_thumb = result["score"].multiply(5).ceil().clamp(1,5).rename("clase").getThumbURL({
+            "region": result["region"], "dimensions": 1500, "format": "png", "min": 1, "max": 5,
+            "palette": PALETTE})
+        class_response = requests.get(class_thumb, timeout=90)
+        class_response.raise_for_status()
+        story.append(Paragraph("Mapa de clases de prioridad (cinco intervalos)", body))
+        story.append(ReportImage(io.BytesIO(class_response.content), width=500, height=280, kind="proportional"))
+        story.append(Paragraph("6. Mapas individuales de criterios", heading))
+        for key, layer in result["layers"].items():
+            criterion_thumb = layer.getThumbURL({"region": result["region"], "dimensions": 1000, "format": "png",
+                "min": 0, "max": 1, "palette": ["#b91c1c", "#facc15", "#15803d"]})
+            criterion_response = requests.get(criterion_thumb, timeout=90)
+            criterion_response.raise_for_status()
+            story.append(Paragraph("<b>" + safe(key) + "</b> · " + safe(SOURCES.get(key, "Fuente no especificada")), small))
+            story.append(ReportImage(io.BytesIO(criterion_response.content), width=430, height=220, kind="proportional"))
+        story.append(Paragraph("7. Método, fuentes y limitaciones", heading))
+        story.append(Paragraph("Método: combinación lineal ponderada (WLC). Los pesos activos se normalizan a suma 1. La puntuación se clasifica en cinco intervalos iguales de 0 a 1; estas clases son rangos de puntuación, no cuantiles ni categorías oficiales. El compuesto conserva la máscara de los criterios activos: no se rellenan píxeles ausentes con cero.", body))
         for key in result["layers"]:
-            story.append(Paragraph("<b>" + key + ":</b> " + SOURCES[key], body))
-        story.append(Spacer(1, 6))
-        story.append(Paragraph("El índice es un resultado exploratorio de apoyo a decisiones. No constituye zonificación oficial ni reemplaza verificación de campo, análisis de incertidumbre o validación por especialistas. Las capas tienen resoluciones, periodos y metodologías diferentes; la escala de cálculo no aumenta la resolución nativa de los insumos. Los píxeles sin datos permanecen enmascarados.", body))
-        doc.build(story)
+            story.append(Paragraph("<b>" + safe(key) + ":</b> " + safe(SOURCES.get(key, "Fuente no especificada")), small))
+        story.append(Paragraph("Las fuentes tienen resoluciones, periodos y métodos diferentes. La escala de cálculo no incrementa la resolución nativa de los insumos. Los resultados son prioridades relativas exploratorias, no probabilidades, causalidad, zonificación oficial ni sustituto de trabajo de campo. Los proxies de conectividad, aptitud agroforestal, presión y conservación hídrica no representan modelos funcionales/hidrológicos completos. Deben validarse con datos independientes y criterio experto.", body))
+        from datetime import datetime, timezone
+        story.append(Paragraph("Fecha de generación UTC: " + datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), small))
+        doc.build(story, onFirstPage=page_chrome, onLaterPages=page_chrome)
         buffer.seek(0)
         return StreamingResponse(buffer, media_type="application/pdf",
             headers={"Content-Disposition": "attachment; filename=GEOVISOR_PERU_AMC_" + req.objetivo + "_" + str(req.anio) + ".pdf"})
