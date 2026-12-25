@@ -1370,3 +1370,8 @@ def read_root():
 
 if os.path.exists("static"):
     app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+# Módulo adicional aislado: análisis multicriterio del Laboratorio Premium.
+from amc_api import router as amc_router
+app.include_router(amc_router)
