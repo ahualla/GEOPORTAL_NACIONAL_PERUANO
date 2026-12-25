@@ -324,6 +324,11 @@ def _build_result(req):
         maxPixels=1e9, bestEffort=True, tileScale=4
     ).getInfo() or {}
     score_count = int(score_count_result.get("indice_multicriterio") or 0)
+    aoi_count_result = ee.Image.constant(1).rename("aoi_pixel").clip(region).reduceRegion(
+        reducer=ee.Reducer.count(), geometry=region, scale=req.escala,
+        maxPixels=1e9, bestEffort=True, tileScale=4
+    ).getInfo() or {}
+    aoi_pixel_count = int(aoi_count_result.get("aoi_pixel") or 0)
     grouped = ee.Image.pixelArea().divide(1e6).rename("area_km2").addBands(classes.rename("class_id")).reduceRegion(
         reducer=ee.Reducer.sum().group(groupField=1, groupName="class_id"),
         geometry=region, scale=req.escala, maxPixels=1e9, bestEffort=True).getInfo() or {}
@@ -331,7 +336,7 @@ def _build_result(req):
     return {"region": region, "score": score, "stack": stack, "tiles": tiles, "map_url": vis,
             "class_url": class_vis, "stats": stats, "valid_km2": valid_km2, "weights": weights,
             "class_areas": class_areas, "layers": layers,
-            "criterion_coverage": criterion_coverage, "score_count": score_count,
+            "criterion_coverage": criterion_coverage, "score_count": score_count, "aoi_pixel_count": aoi_pixel_count,
             "primary_metadata": primary_metadata}
 
 @router.post("/amc/analizar")
@@ -352,8 +357,11 @@ def analizar_amc(req: AMCRequest):
                 "criterio_primario": result.get("primary_metadata"),
                 "areas_por_clase": result["class_areas"],
                 "calidad_datos": {
+                    "pixeles_totales_aoi": result["aoi_pixel_count"],
                     "pixeles_validos_indice": result["score_count"],
+                    "cobertura_valida_indice_pct": round(result["score_count"] / result["aoi_pixel_count"] * 100, 2) if result["aoi_pixel_count"] else None,
                     "pixeles_validos_por_criterio": result["criterion_coverage"],
+                    "cobertura_por_criterio_pct": {key: round(count / result["aoi_pixel_count"] * 100, 2) if result["aoi_pixel_count"] else None for key, count in result["criterion_coverage"].items()},
                     "criterios_seleccionados": list(result["layers"].keys()),
                     "regla_nodata": "El índice compuesto conserva únicamente píxeles con datos válidos en todos los criterios activos; no se imputan ausencias como cero."
                 },
@@ -441,7 +449,8 @@ def descargar_amc_pdf(req: AMCRequest):
                      ["Desviación estándar", safe(stats.get("indice_multicriterio_stdDev"))],
                      ["Mínimo / máximo", safe(stats.get("indice_multicriterio_min")) + " / " + safe(stats.get("indice_multicriterio_max"))],
                      ["Superficie válida (km²)", f'{result["valid_km2"]:,.4f}'],
-                     ["Píxeles válidos del compuesto", str(result["score_count"])]]
+                     ["Píxeles válidos del compuesto", str(result["score_count"])],
+                     ["Cobertura válida del AOI (%)", f'{(result["score_count"] / result["aoi_pixel_count"] * 100):.2f}' if result["aoi_pixel_count"] else "N/D"]]
         stat_table = Table(stat_rows, colWidths=[250, 210], repeatRows=1)
         stat_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#14532d")),("TEXTCOLOR",(0,0),(-1,0),colors.white),
             ("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f8fafc")]),
@@ -472,14 +481,14 @@ def descargar_amc_pdf(req: AMCRequest):
         story.append(Paragraph("3. Calidad y cobertura de datos", heading))
         coverage_rows = [["Criterio", "Píxeles válidos", "Cobertura relativa*"]]
         for key, count in result["criterion_coverage"].items():
-            pct = (count / result["score_count"] * 100) if result["score_count"] else None
+            pct = (count / result["aoi_pixel_count"] * 100) if result["aoi_pixel_count"] else None
             coverage_rows.append([safe(key), f"{count:,}", (f"{pct:.1f}%" if pct is not None else "N/D")])
         coverage_table = Table(coverage_rows, colWidths=[160, 140, 160], repeatRows=1)
         coverage_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#176B5B")),("TEXTCOLOR",(0,0),(-1,0),colors.white),
             ("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f8fafc")]),
             ("PADDING",(0,0),(-1,-1),4)]))
         story.append(coverage_table)
-        story.append(Paragraph("*La cobertura relativa compara conteos válidos de cada criterio con los píxeles válidos del compuesto; puede superar 100% si el criterio tiene datos en zonas donde otro criterio limita el compuesto. No equivale al porcentaje de superficie total del AOI.", small))
+        story.append(Paragraph("*La cobertura es el porcentaje de píxeles válidos del criterio respecto al total de píxeles muestreados del AOI a la escala de cálculo. No representa precisión temática ni resolución nativa.", small))
         story.append(Paragraph("4. Distribución espacial por clases", heading))
         class_names = {1:"Muy baja",2:"Baja",3:"Media",4:"Alta",5:"Muy alta"}
         total_class_area = sum(float(item.get("sum", 0) or 0) for item in result["class_areas"])
