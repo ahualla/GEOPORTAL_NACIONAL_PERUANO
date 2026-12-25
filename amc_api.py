@@ -168,7 +168,7 @@ def descargar_amc_geotiff(req: AMCRequest):
             "scale": req.escala, "region": region, "format": "GEO_TIFF", "filePerBand": False})
         response = requests.get(url, timeout=180)
         response.raise_for_status()
-        if response.content[:4] not in (b"II*\\x00", b"MM\\x00*"):
+        if response.content[:2] not in (b"II", b"MM"):
             raise RuntimeError("Earth Engine no devolvió un GeoTIFF válido; reduce el área de estudio.")
         return StreamingResponse(io.BytesIO(response.content), media_type="image/tiff",
             headers={"Content-Disposition": "attachment; filename=GEOVISOR_PERU_AMC_" + req.objetivo + ".tif"})
