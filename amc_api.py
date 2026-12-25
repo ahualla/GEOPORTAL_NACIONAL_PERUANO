@@ -111,7 +111,7 @@ def _criteria(region, year, objective, selected):
         out["protected"] = _safe_layer(value, "areas_protegidas")
     if "urban" in selected:
         urban = (ee.ImageCollection("JRC/GHSL/P2023A/GHS_SMOD_V2-0")
-                 .filterDate("2020-01-01", "2021-01-01").select("smod_code").mosaic().clip(region))
+                 .filterDate("2020-01-01", "2021-01-01").select("smod_code").mosaic())
         built = urban.gte(21).unmask(0)
         if objective == "expansion_urbana":
             # Favorece zonas próximas al tejido urbano, pero no los píxeles ya urbanizados.
@@ -122,7 +122,7 @@ def _criteria(region, year, objective, selected):
             value = built.multiply(0.8).add(distance_m.divide(20000).multiply(-1).exp().multiply(0.2))
         else:
             value = ee.Image.constant(1).subtract(built)
-        out["urban"] = _safe_layer(value, "presion_urbana")
+        out["urban"] = _safe_layer(value.clip(region), "presion_urbana")
     if "water" in selected:
         water = ee.Image("JRC/GSW1_4/GlobalSurfaceWater").select("occurrence").gte(50).unmask(0).clip(region)
         if objective == "expansion_urbana":
