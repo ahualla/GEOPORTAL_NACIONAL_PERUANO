@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import time
 import math
+from datetime import datetime, timezone
 
 # --- VERIFICACIÓN Y CARGA DE REPORTLAB ---
 try:
@@ -1224,6 +1225,22 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
         doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=38, leftMargin=38, topMargin=48, bottomMargin=45)
         story = []
         styles = getSampleStyleSheet()
+        def page_chrome(canvas, document):
+            canvas.saveState()
+            width, height = A4
+            canvas.setStrokeColor(colors.HexColor("#dbe5e1"))
+            canvas.line(38, 34, width - 38, 34)
+            canvas.setFont("Helvetica", 7)
+            canvas.setFillColor(colors.HexColor("#64748b"))
+            canvas.drawString(38, 22, "GEOVISOR PERÚ · Laboratorio de análisis espacial")
+            canvas.drawRightString(width - 38, 22, f"Página {document.page}")
+            if document.page > 1:
+                canvas.setFont("Helvetica-Bold", 7)
+                canvas.setFillColor(colors.HexColor("#176B5B"))
+                canvas.drawString(38, height - 25, "INFORME TÉCNICO · RESULTADOS Y TRAZABILIDAD")
+                canvas.setStrokeColor(colors.HexColor("#dbe5e1"))
+                canvas.line(38, height - 31, width - 38, height - 31)
+            canvas.restoreState()
         title = ParagraphStyle("GeoTitle", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=21, leading=25, alignment=1, textColor=colors.HexColor("#123B35"), spaceAfter=8)
         sub = ParagraphStyle("GeoSub", parent=styles["Heading2"], fontName="Helvetica-Bold", fontSize=11, textColor=colors.HexColor("#176B5B"), spaceBefore=13, spaceAfter=7)
         normal = ParagraphStyle("GeoNormal", parent=styles["BodyText"], fontName="Helvetica", fontSize=8.5, leading=12, textColor=colors.HexColor("#334155"))
@@ -1232,6 +1249,20 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
         safe = lambda value: html.escape(str(value if value is not None else "—"))
         story.append(Paragraph(f"<b>Área:</b> {safe(datos.departamento)} / {safe(datos.provincia)} / {safe(datos.distrito)}", normal))
         story.append(Paragraph(f"<b>Índice:</b> {safe(datos.indice.upper())} &nbsp;&nbsp; <b>Periodo:</b> {datos.anio}–{datos.anio_final or datos.anio} &nbsp;&nbsp; <b>Sensor:</b> {safe(datos.satelite)}", normal))
+        story.append(Paragraph("RESUMEN EJECUTIVO", sub))
+        try:
+            area_exec = float(r.get("area_km2")) if r.get("area_km2") is not None else None
+        except (TypeError, ValueError):
+            area_exec = None
+        try:
+            delta_exec = float(r.get("val_prom")) - float(r0.get("val_prom")) if r0 and r.get("val_prom") is not None and r0.get("val_prom") is not None else None
+        except (TypeError, ValueError):
+            delta_exec = None
+        executive = (f"Se evaluó <b>{safe(datos.indice.upper())}</b> en el área delimitada para el periodo <b>{datos.anio}–{datos.anio_final or datos.anio}</b>. "
+                     + (f"El área reportada es <b>{area_exec:,.3f} km²</b>. " if area_exec is not None else "El área no fue devuelta por el servicio estadístico. ")
+                     + (f"La diferencia entre las medias inicial y final es <b>{delta_exec:+.5f}</b>. " if delta_exec is not None else "")
+                     + "La interpretación depende del índice, sensor, máscara de calidad y cobertura espacial válida.")
+        story.append(Paragraph(executive, normal))
         story.append(Paragraph("1. Resultados estadísticos", sub))
         all_results = datos.resultados or {}
         r = all_results.get("final", all_results)
@@ -1351,9 +1382,20 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                     story.append(Spacer(1, 6))
                 except Exception:
                     story.append(Paragraph(f"{caption}: imagen no disponible.", normal))
-        story.append(Paragraph("7. Metodología, fuentes y limitaciones", sub))
-        story.append(Paragraph("Los resultados corresponden a composiciones anuales de imágenes Landsat o Sentinel-2 según disponibilidad temporal, con máscaras de calidad y cálculo del índice espectral seleccionado. La comparación de cambio se calcula como valor del año final menos valor del año inicial. Las clases representan disminución, estabilidad y aumento del índice; no equivalen automáticamente a pérdida o ganancia de cobertura forestal para todos los índices.", normal))
-        doc.build(story)
+        story.append(Paragraph("7. Control de calidad y trazabilidad", sub))
+        quality_rows = [[Paragraph("<b>Control</b>",cell),Paragraph("<b>Resultado</b>",cell)]]
+        for label, key in [("Píxeles válidos","pixel_count"),("Escenas utilizadas","scene_count"),("Área evaluada (km²)","area_km2")]:
+            value = r.get(key)
+            quality_rows.append([Paragraph(label,cell),Paragraph(safe(value if value is not None else "No informado"),cell)])
+        fallback = r.get("cloud_filter_fallback")
+        quality_rows.append([Paragraph("Relajación del filtro de nubosidad",cell),Paragraph("Sí" if fallback else ("No" if fallback is False else "No informado"),cell)])
+        quality_table=Table(quality_rows,colWidths=[260,240],repeatRows=1)
+        quality_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#176B5B")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("PADDING",(0,0),(-1,-1),4)]))
+        story.append(quality_table)
+        story.append(Paragraph("8. Metodología, fuentes y limitaciones", sub))
+        story.append(Paragraph("Los resultados corresponden a composiciones anuales de imágenes satelitales según disponibilidad del sensor, con máscaras de calidad y cálculo del índice seleccionado. La comparación se calcula como valor final menos inicial. Las clases representan variación del índice; no equivalen automáticamente a pérdida o ganancia de cobertura forestal. Las áreas sin observación válida se mantienen como NoData y no se interpretan como cero. La escala de cálculo no incrementa la resolución nativa de los insumos.", normal))
+        story.append(Paragraph("Parámetros: " + safe(datos.satelite) + " · nubosidad máxima configurada: " + safe(datos.nubosidad_max) + "% · periodo: " + safe(datos.anio) + "–" + safe(datos.anio_final or datos.anio) + ". Generación UTC: " + datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), normal))
+        doc.build(story, onFirstPage=page_chrome, onLaterPages=page_chrome)
         buffer.seek(0)
         return StreamingResponse(buffer, media_type="application/pdf",
             headers={"Content-Disposition": f"attachment; filename=INFORME_{datos.indice.upper()}_{datos.anio}_{datos.anio_final or datos.anio}.pdf"})
