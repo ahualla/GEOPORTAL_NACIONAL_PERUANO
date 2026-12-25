@@ -194,9 +194,13 @@ def _build_result(req):
     area = ee.Image.pixelArea().divide(1e6).rename("km2").updateMask(score.mask()).reduceRegion(
         reducer=ee.Reducer.sum(), geometry=region, scale=req.escala, maxPixels=1e9, bestEffort=True).getInfo() or {}
     valid_km2 = float(area.get("km2") or 0)
+    grouped = ee.Image.pixelArea().divide(1e6).rename("area_km2").addBands(classes.rename("class_id")).reduceRegion(
+        reducer=ee.Reducer.sum().group(groupField=1, groupName="class_id"),
+        geometry=region, scale=req.escala, maxPixels=1e9, bestEffort=True).getInfo() or {}
+    class_areas = grouped.get("groups", [])
     return {"region": region, "score": score, "stack": stack, "tiles": tiles, "map_url": vis,
             "class_url": class_vis, "stats": stats, "valid_km2": valid_km2, "weights": weights,
-            "layers": layers}
+            "class_areas": class_areas, "layers": layers}
 
 @router.post("/amc/analizar")
 def analizar_amc(req: AMCRequest):
@@ -212,6 +216,7 @@ def analizar_amc(req: AMCRequest):
                     "maximo": stats.get("indice_multicriterio_max"),
                     "area_valida_km2": result["valid_km2"]},
                 "fuentes": {k: SOURCES[k] for k in result["layers"]},
+                "areas_por_clase": result["class_areas"],
                 "metodo": "Combinación lineal ponderada (WLC); los pesos se normalizan a suma 1.",
                 "nota": "Índice exploratorio de aptitud/prioridad, no equivale a una zonificación oficial ni sustituye evaluaciones de campo. Las áreas protegidas se consultan desde el servicio oficial ArcGIS del SERNANP. La resolución efectiva varía por criterio."}
     except Exception as exc:
