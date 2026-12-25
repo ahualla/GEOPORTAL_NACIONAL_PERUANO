@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from typing import Dict, Any, List
 import ee
 import io
+import json
 import requests
 
 router = APIRouter()
@@ -17,7 +18,7 @@ PALETTE = ["#8b1e3f", "#d97736", "#f3d36b", "#8bcf8a", "#087f5b"]
 DEFAULT_WEIGHTS = {"clc": 30, "protected": 20, "urban": 15, "water": 10, "deforestation": 15, "slope": 10}
 SOURCES = {
     "clc": "MapBiomas Perú Colección 4 (1985–2025), 30 m",
-    "protected": "WDPA / Protected Planet (polígonos globales; validar contra catastro SERNANP)",
+    "protected": "SERNANP · servicio ArcGIS oficial de ANP (administración nacional definitiva/transitoria, regional y privada)",
     "urban": "GHSL Degree of Urbanisation P2023A (1 km)",
     "water": "JRC Global Surface Water v1.4 (30 m)",
     "deforestation": "Hansen Global Forest Change v1.12 (2000–2024)",
@@ -44,6 +45,30 @@ def _normalise_weights(weights, layers):
 
 def _safe_layer(image, name):
     return image.rename(name).toFloat()
+\ndef _sernanp_anp_collection(region):
+    """Consulta las cuatro capas oficiales publicadas por SERNANP para el AOI."""
+    bounds = region.bounds().coordinates().getInfo()[0]
+    xs = [point[0] for point in bounds]
+    ys = [point[1] for point in bounds]
+    envelope = {"xmin": min(xs), "ymin": min(ys), "xmax": max(xs), "ymax": max(ys),
+                "spatialReference": {"wkid": 4326}}
+    base = "https://geoservicios.sernanp.gob.pe/arcgis/rest/services/base_fisica/peru_sernanp_0102/MapServer"
+    features = []
+    for layer_id in (0, 1, 2, 3):
+        params = {"where": "1=1", "geometry": json.dumps(envelope),
+                  "geometryType": "esriGeometryEnvelope", "spatialRel": "esriSpatialRelIntersects",
+                  "outFields": "*", "returnGeometry": "true", "outSR": "4326",
+                  "resultRecordCount": 2000, "f": "geojson"}
+        response = requests.get(base + "/" + str(layer_id) + "/query", params=params, timeout=90)
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("error"):
+            raise RuntimeError("SERNANP devolvió un error al consultar sus polígonos oficiales.")
+        features.extend(payload.get("features") or [])
+        if payload.get("exceededTransferLimit"):
+            raise RuntimeError("El AOI intersecta más de 2,000 polígonos ANP. Reduce el área o divide el análisis.")
+    return ee.FeatureCollection({"type": "FeatureCollection", "features": features})
+
 
 def _criteria(region, year, objective, selected):
     out = {}
@@ -66,7 +91,7 @@ def _criteria(region, year, objective, selected):
                              [1,0.9,0.8,0.9,0.75,0.7,0.75,0.75,0.8,0.6,0.65,0.55,0.65,0.8,0.6,0.3,0.9,0.6], 0).updateMask(clc.neq(0).And(clc.neq(27)))
         out["clc"] = _safe_layer(base, "aptitud_clc")
     if "protected" in selected:
-        pa = ee.FeatureCollection("WCMC/WDPA/current/polygons").filterBounds(region)
+        pa = _sernanp_anp_collection(region).filterBounds(region)
         pa_img = ee.Image.constant(0).byte().paint(pa, 1).clip(region)
         value = pa_img if objective in ("conservacion", "riesgo_deforestacion") else ee.Image.constant(1).subtract(pa_img)
         out["protected"] = _safe_layer(value, "areas_protegidas")
@@ -155,7 +180,7 @@ def analizar_amc(req: AMCRequest):
                     "area_valida_km2": result["valid_km2"]},
                 "fuentes": {k: SOURCES[k] for k in result["layers"]},
                 "metodo": "Combinación lineal ponderada (WLC); los pesos se normalizan a suma 1.",
-                "nota": "Índice exploratorio de aptitud/prioridad, no equivale a una zonificación oficial ni sustituye evaluaciones de campo. WDPA es una fuente global y debe contrastarse con el catastro oficial SERNANP. La resolución efectiva varía por criterio."}
+                "nota": "Índice exploratorio de aptitud/prioridad, no equivale a una zonificación oficial ni sustituye evaluaciones de campo. Las áreas protegidas se consultan desde el servicio oficial ArcGIS del SERNANP. La resolución efectiva varía por criterio."}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
