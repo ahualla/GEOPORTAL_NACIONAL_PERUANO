@@ -41,6 +41,7 @@ class AMCRequest(BaseModel):
     pesos: Dict[str, float] = Field(default_factory=lambda: dict(DEFAULT_WEIGHTS))
     capas: List[str] = Field(default_factory=lambda: list(DEFAULT_WEIGHTS.keys()))
     escala: int = Field(default=30, ge=30, le=1000)
+    analisis_base: Dict[str, Any] = Field(default_factory=dict)
 
 def _normalise_weights(weights, layers):
     selected = [k for k in DEFAULT_WEIGHTS if k in layers]
@@ -216,6 +217,7 @@ def analizar_amc(req: AMCRequest):
                     "maximo": stats.get("indice_multicriterio_max"),
                     "area_valida_km2": result["valid_km2"]},
                 "fuentes": {k: SOURCES[k] for k in result["layers"]},
+                "contexto_analisis_primario": req.analisis_base,
                 "areas_por_clase": result["class_areas"],
                 "metodo": "Combinación lineal ponderada (WLC); los pesos se normalizan a suma 1.",
                 "nota": "Índice exploratorio de aptitud/prioridad, no equivale a una zonificación oficial ni sustituye evaluaciones de campo. Las áreas protegidas se consultan desde el servicio oficial ArcGIS del SERNANP. La resolución efectiva varía por criterio."}
@@ -250,8 +252,14 @@ def descargar_amc_pdf(req: AMCRequest):
         styles = getSampleStyleSheet()
         title = ParagraphStyle("AMCTitle", parent=styles["Title"], fontSize=18, leading=22, textColor=colors.HexColor("#163b35"), spaceAfter=10)
         body = ParagraphStyle("AMCBody", parent=styles["BodyText"], fontSize=8.5, leading=12, textColor=colors.HexColor("#334155"))
+        base = req.analisis_base or {}
+        base_summary = ("<b>Análisis primario:</b> " + str(base.get("sensor", "N/D")) +
+            " · " + str(base.get("indice", "N/D")) + " · " +
+            str(base.get("anio_inicio", "N/D")) + "–" + str(base.get("anio_final", "N/D")) +
+            " · Nubosidad: " + str(base.get("nubosidad_max", "No aplica")) + "%")
         story = [Paragraph("GEOVISOR PERÚ · INFORME DE ANÁLISIS MULTICRITERIO", title),
                  Paragraph("<b>Objetivo:</b> " + req.objetivo.replace("_", " ") + " &nbsp;&nbsp; <b>Año CLC:</b> " + str(req.anio), body),
+                 Paragraph(base_summary, body),
                  Paragraph("<b>Método:</b> Combinación lineal ponderada (WLC). Los pesos activos se normalizan para sumar 1.", body),
                  Spacer(1, 10), Paragraph("1. Estadísticas del índice compuesto", styles["Heading2"])]
         stat_rows = [["Indicador", "Valor"],
