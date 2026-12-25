@@ -24,14 +24,15 @@ except ImportError:
 router = APIRouter()
 MAPBIOMAS_C4 = "projects/mapbiomas-public/assets/peru/collection4/mapbiomas_peru_collection4_coverage_v1"
 PALETTE = ["#8b1e3f", "#d97736", "#f3d36b", "#8bcf8a", "#087f5b"]
-DEFAULT_WEIGHTS = {"clc": 30, "protected": 20, "urban": 15, "water": 10, "deforestation": 15, "slope": 10}
+DEFAULT_WEIGHTS = {"clc": 25, "protected": 15, "urban": 10, "water": 10, "deforestation": 15, "slope": 10, "primary": 15}
 SOURCES = {
     "clc": "MapBiomas Perú Colección 4 (1985–2025), 30 m",
     "protected": "SERNANP · servicio ArcGIS oficial de ANP (administración nacional definitiva/transitoria, regional y privada)",
     "urban": "GHSL Degree of Urbanisation P2023A (1 km)",
     "water": "JRC Global Surface Water v1.4 (30 m)",
     "deforestation": "MapBiomas Perú Colección 4 · pérdida de vegetación natural derivada de trayectorias CLC (1990–año seleccionado), 30 m",
-    "slope": "NASA SRTM 1 arc-second (aprox. 30 m)"
+    "slope": "NASA SRTM 1 arc-second (aprox. 30 m)",
+    "primary": "Variable del análisis primario del geovisor · composiciones anuales muestreadas · normalización P5–P95 dentro del AOI"
 }
 
 class AMCRequest(BaseModel):
@@ -39,23 +40,38 @@ class AMCRequest(BaseModel):
     objetivo: str = "conservacion"
     anio: int = Field(default=2025, ge=1985, le=2025)
     pesos: Dict[str, float] = Field(default_factory=lambda: dict(DEFAULT_WEIGHTS))
-    capas: List[str] = Field(default_factory=lambda: list(DEFAULT_WEIGHTS.keys()))
+    capas: List[str] = Field(default_factory=lambda: [key for key in DEFAULT_WEIGHTS if key != "primary"])
     escala: int = Field(default=30, ge=30, le=1000)
     analisis_base: Dict[str, Any] = Field(default_factory=dict)
 
 def _normalise_weights(weights, layers):
-    selected = [k for k in DEFAULT_WEIGHTS if k in layers]
+    """Valida criterios y pesos sin ocultar entradas inválidas; devuelve pesos que suman 1."""
+    if not isinstance(layers, list) or len(layers) != len(set(layers)):
+        raise ValueError("La selección de criterios contiene duplicados o no es válida.")
+    unknown = [key for key in layers if key not in DEFAULT_WEIGHTS]
+    if unknown:
+        raise ValueError("Criterios AMC no reconocidos: " + ", ".join(map(str, unknown)))
+    selected = list(layers)
     if len(selected) < 2:
         raise ValueError("Selecciona al menos dos criterios para el análisis multicriterio.")
-    vals = {k: max(0.0, min(100.0, float(weights.get(k, DEFAULT_WEIGHTS[k])))) for k in selected}
-    if any(not math.isfinite(v) for v in vals.values()):
-        raise ValueError("Los pesos deben ser números finitos.")
+    vals = {}
+    for key in selected:
+        raw = weights.get(key, DEFAULT_WEIGHTS[key])
+        if isinstance(raw, bool):
+            raise ValueError("El peso de " + key + " debe ser numérico.")
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            raise ValueError("El peso de " + key + " debe ser numérico.")
+        if not math.isfinite(value) or value < 0 or value > 100:
+            raise ValueError("El peso de " + key + " debe estar entre 0 y 100.")
+        vals[key] = value
     if sum(1 for value in vals.values() if value > 0) < 2:
         raise ValueError("Al menos dos criterios deben tener un peso mayor que cero.")
     total = sum(vals.values())
     if total <= 0:
         raise ValueError("La suma de los pesos debe ser mayor que cero.")
-    return {k: v / total for k, v in vals.items()}
+    return {key: value / total for key, value in vals.items()}
 
 def _safe_layer(image, name):
     return image.rename(name).toFloat()
@@ -99,8 +115,71 @@ def _sernanp_anp_collection(region):
     return ee.FeatureCollection(features)
 
 
-def _criteria(region, year, objective, selected):
+def _primary_index_layer(region, base, scale):
+    """Construye el criterio primario con el mismo motor espectral/radar del geovisor."""
+    if not isinstance(base, dict):
+        raise ValueError("El criterio primario requiere el contexto del análisis principal.")
+    sensor = str(base.get("sensor") or "").strip()
+    index = str(base.get("indice") or "").strip().upper()
+    try:
+        start, end = int(base.get("anio_inicio")), int(base.get("anio_final"))
+    except (TypeError, ValueError):
+        raise ValueError("El periodo del análisis primario no es válido.")
+    if sensor not in ("Landsat", "Landsat 5", "Landsat 7", "Landsat 8", "Landsat 9", "Sentinel", "Sentinel 1"):
+        raise ValueError("El sensor primario no es compatible con el AMC.")
+    if start > end:
+        raise ValueError("El año inicial del análisis primario no puede superar al final.")
+    direction = str(base.get("orientacion_primaria") or "auto").lower()
+    if direction == "auto":
+        direction = "bajo" if index in {"BSI", "BAI", "NDBI", "LST"} else "alto"
+    if direction not in ("alto", "bajo"):
+        raise ValueError("La orientación del criterio primario debe ser alto o bajo.")
+    cloud = base.get("nubosidad_max")
+    cloud = 80 if cloud is None else int(cloud)
+    # Hasta cinco años equidistantes para representar el periodo sin lanzar decenas de consultas.
+    if start == end:
+        years = [start]
+    else:
+        step = max(1, math.ceil((end - start) / 4))
+        years = list(range(start, end + 1, step))
+        if years[-1] != end:
+            years.append(end)
+    # Importación en tiempo de ejecución: main.py ya terminó de registrar el router.
+    from main import obtener_imagen_por_año, calcular_todos_los_indices
+    annual_images = []
+    for sample_year in years:
+        source = obtener_imagen_por_año(sample_year, region, sensor, cloud)
+        index_image = calcular_todos_los_indices(source, index, sample_year, sensor)
+        annual_images.append(index_image.rename("primary_index").toFloat())
+    composite = ee.ImageCollection.fromImages(annual_images).median().clip(region)
+    pcts = composite.reduceRegion(
+        reducer=ee.Reducer.percentile([5, 95]), geometry=region, scale=scale,
+        maxPixels=1e9, bestEffort=True, tileScale=4
+    ).getInfo() or {}
+    low, high = pcts.get("primary_index_p5"), pcts.get("primary_index_p95")
+    if low is None or high is None:
+        raise ValueError("El índice primario no tiene píxeles válidos en el área seleccionada.")
+    low, high = float(low), float(high)
+    if not math.isfinite(low) or not math.isfinite(high) or high <= low:
+        raise ValueError("El índice primario no presenta un rango válido para normalizar P5–P95.")
+    normalized = composite.subtract(low).divide(high - low).clamp(0, 1)
+    if direction == "bajo":
+        normalized = ee.Image.constant(1).subtract(normalized)
+    metadata = {
+        "sensor": sensor, "indice": index, "anio_inicio": start, "anio_final": end,
+        "anios_muestreados": years, "orientacion": direction,
+        "percentil_5": low, "percentil_95": high,
+        "metodo": "Mediana de composiciones anuales muestreadas; normalización P5–P95 dentro del AOI."
+    }
+    return _safe_layer(normalized, "criterio_primario"), metadata
+
+
+def _criteria(region, year, objective, selected, analisis_base=None, scale=30):
     out = {}
+    primary_metadata = None
+    if "primary" in selected:
+        primary_layer, primary_metadata = _primary_index_layer(region, analisis_base or {}, scale)
+        out["primary"] = primary_layer
     # MapBiomas: códigos oficiales de la leyenda C4; 27 = no observado.
     if "clc" in selected:
         clc = ee.Image(MAPBIOMAS_C4).select("classification_" + str(year)).clip(region)
@@ -180,15 +259,22 @@ def _criteria(region, year, objective, selected):
         elif objective == "restauracion":
             scaled = ee.Image.constant(1).subtract(scaled.subtract(0.35).abs().divide(0.65)).clamp(0, 1)
         out["slope"] = _safe_layer(scaled, "pendiente")
-    return out
+    return out, primary_metadata
 
 def _build_result(req):
     if req.objetivo not in ("conservacion", "restauracion", "expansion_urbana", "riesgo_deforestacion"):
         raise ValueError("Objetivo AMC no reconocido.")
+    if not isinstance(req.geometria, dict) or req.geometria.get("type") not in ("Polygon", "MultiPolygon", "GeometryCollection"):
+        raise ValueError("La geometría AMC debe ser Polygon o MultiPolygon GeoJSON consultado en el geovisor.")
+    if req.escala not in (30, 100, 250, 500, 1000):
+        raise ValueError("La escala AMC debe ser 30, 100, 250, 500 o 1000 metros.")
     region = ee.Geometry(req.geometria)
-    selected = [x for x in req.capas if x in DEFAULT_WEIGHTS]
+    selected = list(req.capas)
     weights = _normalise_weights(req.pesos, selected)
-    layers = _criteria(region, req.anio, req.objetivo, selected)
+    layers, primary_metadata = _criteria(region, req.anio, req.objetivo, selected, req.analisis_base, req.escala)
+    if set(layers) != set(selected):
+        missing = sorted(set(selected) - set(layers))
+        raise RuntimeError("No se pudieron construir todos los criterios: " + ", ".join(missing))
     # Una suma ponderada normalizada; el enmascaramiento de datos se conserva.
     weighted = None
     for key, image in layers.items():
@@ -209,13 +295,27 @@ def _build_result(req):
     area = ee.Image.pixelArea().divide(1e6).rename("km2").updateMask(score.mask()).reduceRegion(
         reducer=ee.Reducer.sum(), geometry=region, scale=req.escala, maxPixels=1e9, bestEffort=True).getInfo() or {}
     valid_km2 = float(area.get("km2") or 0)
+    criterion_coverage = {}
+    for key, image in layers.items():
+        count_result = image.reduceRegion(
+            reducer=ee.Reducer.count(), geometry=region, scale=req.escala,
+            maxPixels=1e9, bestEffort=True, tileScale=4
+        ).getInfo() or {}
+        criterion_coverage[key] = int(count_result.get(image.bandNames().get(0).getInfo()) or 0)
+    score_count_result = score.reduceRegion(
+        reducer=ee.Reducer.count(), geometry=region, scale=req.escala,
+        maxPixels=1e9, bestEffort=True, tileScale=4
+    ).getInfo() or {}
+    score_count = int(score_count_result.get("indice_multicriterio") or 0)
     grouped = ee.Image.pixelArea().divide(1e6).rename("area_km2").addBands(classes.rename("class_id")).reduceRegion(
         reducer=ee.Reducer.sum().group(groupField=1, groupName="class_id"),
         geometry=region, scale=req.escala, maxPixels=1e9, bestEffort=True).getInfo() or {}
     class_areas = grouped.get("groups", [])
     return {"region": region, "score": score, "stack": stack, "tiles": tiles, "map_url": vis,
             "class_url": class_vis, "stats": stats, "valid_km2": valid_km2, "weights": weights,
-            "class_areas": class_areas, "layers": layers}
+            "class_areas": class_areas, "layers": layers,
+            "criterion_coverage": criterion_coverage, "score_count": score_count,
+            "primary_metadata": primary_metadata}
 
 @router.post("/amc/analizar")
 def analizar_amc(req: AMCRequest):
@@ -232,9 +332,16 @@ def analizar_amc(req: AMCRequest):
                     "area_valida_km2": result["valid_km2"]},
                 "fuentes": {k: SOURCES[k] for k in result["layers"]},
                 "contexto_analisis_primario": req.analisis_base,
+                "criterio_primario": result.get("primary_metadata"),
                 "areas_por_clase": result["class_areas"],
+                "calidad_datos": {
+                    "pixeles_validos_indice": result["score_count"],
+                    "pixeles_validos_por_criterio": result["criterion_coverage"],
+                    "criterios_seleccionados": list(result["layers"].keys()),
+                    "regla_nodata": "El índice compuesto conserva únicamente píxeles con datos válidos en todos los criterios activos; no se imputan ausencias como cero."
+                },
                 "metodo": "Combinación lineal ponderada (WLC); los pesos se normalizan a suma 1.",
-                "nota": "Índice exploratorio de aptitud/prioridad, no equivale a una zonificación oficial ni sustituye evaluaciones de campo. Las áreas protegidas se consultan desde el servicio oficial ArcGIS del SERNANP. La resolución efectiva varía por criterio."}
+                "nota": "Índice exploratorio de aptitud/prioridad, no equivale a una zonificación oficial ni sustituye evaluaciones de campo. El criterio primario se calcula con el índice, sensor y periodo heredados del geovisor, muestreando hasta cinco años y normalizando P5–P95 dentro del AOI; revisa la orientación alto/bajo antes de interpretar. Las áreas protegidas se consultan desde el servicio oficial ArcGIS del SERNANP. La resolución efectiva varía por criterio."}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
@@ -275,7 +382,15 @@ def descargar_amc_pdf(req: AMCRequest):
                  Paragraph("<b>Objetivo:</b> " + req.objetivo.replace("_", " ") + " &nbsp;&nbsp; <b>Año CLC:</b> " + str(req.anio), body),
                  Paragraph(base_summary, body),
                  Paragraph("<b>Método:</b> Combinación lineal ponderada (WLC). Los pesos activos se normalizan para sumar 1.", body),
-                 Spacer(1, 10), Paragraph("1. Estadísticas del índice compuesto", styles["Heading2"])]
+                 Spacer(1, 10), Paragraph("1. Estadísticas del índice compuesto", styles["Heading2"])] 
+        primary_meta = result.get("primary_metadata")
+        if primary_meta:
+            story.append(Paragraph(
+                "<b>Criterio primario:</b> " + str(primary_meta["sensor"]) + " · " + str(primary_meta["indice"]) +
+                " · años muestreados: " + ", ".join(map(str, primary_meta["anios_muestreados"])) +
+                " · orientación: " + str(primary_meta["orientacion"]) +
+                " · P5: " + str(round(primary_meta["percentil_5"], 5)) +
+                " · P95: " + str(round(primary_meta["percentil_95"], 5)), body))
         stat_rows = [["Indicador", "Valor"],
                      ["Media", str(stats.get("indice_multicriterio_mean", "N/D"))],
                      ["Desviación estándar", str(stats.get("indice_multicriterio_stdDev", "N/D"))],
@@ -287,7 +402,16 @@ def descargar_amc_pdf(req: AMCRequest):
             ("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),
             ("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f8fafc")]),("PADDING",(0,0),(-1,-1),6)]))
         story.append(stat_table)
-        story.extend([Spacer(1, 10), Paragraph("2. Distribución de clases de prioridad", styles["Heading2"])])
+        story.extend([Spacer(1, 10), Paragraph("2. Cobertura válida por criterio", styles["Heading2"])])
+        coverage_rows = [["Criterio", "Píxeles válidos"]]
+        for key, count in result["criterion_coverage"].items():
+            coverage_rows.append([key, str(count)])
+        coverage_table = Table(coverage_rows, colWidths=[230, 230], repeatRows=1)
+        coverage_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1e3a8a")),
+            ("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),
+            ("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f8fafc")]),("PADDING",(0,0),(-1,-1),6)]))
+        story.append(coverage_table)
+        story.extend([Spacer(1, 10), Paragraph("3. Distribución de clases de prioridad", styles["Heading2"])])
         class_names = {1: "Muy baja", 2: "Baja", 3: "Media", 4: "Alta", 5: "Muy alta"}
         class_rows = [["Clase", "Superficie (km²)"]]
         for item in result["class_areas"]:

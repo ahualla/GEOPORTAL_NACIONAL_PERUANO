@@ -848,7 +848,7 @@ def clc_multitemporal_zona(datos: ConsultaMapa):
             "changed_percent": round((changed_km2 / total_km2 * 100) if total_km2 else 0, 2),
             "mean_distinct_classes": round(mean_distinct_classes, 3),
             "classes_start": area_from, "classes_end": area_to,
-            "transitions": transitions[:30],
+            "transitions": transitions,
             "class_codes": class_codes, "class_labels": [CLC_LEGEND_C4[k][0] for k in class_codes],
             "class_colors": class_colors,
             "start_tile_url": from_vis, "end_tile_url": to_vis,
