@@ -53,7 +53,8 @@ def _normalise_weights(weights, layers):
 
 def _safe_layer(image, name):
     return image.rename(name).toFloat()
-\ndef _sernanp_anp_collection(region):
+
+def _sernanp_anp_collection(region):
     """Consulta las cuatro capas oficiales publicadas por SERNANP para el AOI."""
     bounds = region.bounds().coordinates().getInfo()[0]
     xs = [point[0] for point in bounds]
