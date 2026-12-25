@@ -11,6 +11,14 @@ import ee
 import io
 import json
 import requests
+try:
+    from reportlab.lib.pagesizes import A4
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as ReportImage
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib import colors
+    PDF_AVAILABLE = True
+except ImportError:
+    PDF_AVAILABLE = False
 
 router = APIRouter()
 MAPBIOMAS_C4 = "projects/mapbiomas-public/assets/peru/collection4/mapbiomas_peru_collection4_coverage_v1"
@@ -197,5 +205,59 @@ def descargar_amc_geotiff(req: AMCRequest):
             raise RuntimeError("Earth Engine no devolvió un GeoTIFF válido; reduce el área de estudio.")
         return StreamingResponse(io.BytesIO(response.content), media_type="image/tiff",
             headers={"Content-Disposition": "attachment; filename=GEOVISOR_PERU_AMC_" + req.objetivo + ".tif"})
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+@router.post("/amc/descargar-pdf")
+def descargar_amc_pdf(req: AMCRequest):
+    if not PDF_AVAILABLE:
+        raise HTTPException(status_code=500, detail="El servicio PDF no está disponible en el backend.")
+    try:
+        result = _build_result(req)
+        stats = result["stats"]
+        buffer = io.BytesIO()
+        doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=38, leftMargin=38, topMargin=42, bottomMargin=42)
+        styles = getSampleStyleSheet()
+        title = ParagraphStyle("AMCTitle", parent=styles["Title"], fontSize=18, leading=22, textColor=colors.HexColor("#163b35"), spaceAfter=10)
+        body = ParagraphStyle("AMCBody", parent=styles["BodyText"], fontSize=8.5, leading=12, textColor=colors.HexColor("#334155"))
+        story = [Paragraph("GEOVISOR PERÚ · INFORME DE ANÁLISIS MULTICRITERIO", title),
+                 Paragraph("<b>Objetivo:</b> " + req.objetivo.replace("_", " ") + " &nbsp;&nbsp; <b>Año CLC:</b> " + str(req.anio), body),
+                 Paragraph("<b>Método:</b> Combinación lineal ponderada (WLC). Los pesos activos se normalizan para sumar 1.", body),
+                 Spacer(1, 10), Paragraph("1. Estadísticas del índice compuesto", styles["Heading2"])]
+        stat_rows = [["Indicador", "Valor"],
+                     ["Media", str(stats.get("indice_multicriterio_mean", "N/D"))],
+                     ["Desviación estándar", str(stats.get("indice_multicriterio_stdDev", "N/D"))],
+                     ["Mínimo", str(stats.get("indice_multicriterio_min", "N/D"))],
+                     ["Máximo", str(stats.get("indice_multicriterio_max", "N/D"))],
+                     ["Área válida (km²)", str(round(result["valid_km2"], 4))]]
+        stat_table = Table(stat_rows, colWidths=[230, 230], repeatRows=1)
+        stat_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#14532d")),
+            ("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),
+            ("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f8fafc")]),("PADDING",(0,0),(-1,-1),6)]))
+        story.append(stat_table)
+        story.extend([Spacer(1, 10), Paragraph("2. Pesos aplicados", styles["Heading2"])])
+        weight_rows = [["Criterio", "Peso normalizado (%)"]]
+        for key, weight in result["weights"].items():
+            weight_rows.append([key, str(round(weight * 100, 2))])
+        weight_table = Table(weight_rows, colWidths=[230, 230], repeatRows=1)
+        weight_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1e3a8a")),
+            ("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),
+            ("PADDING",(0,0),(-1,-1),6)]))
+        story.append(weight_table)
+        story.extend([Spacer(1, 10), Paragraph("3. Mapa del índice multicriterio", styles["Heading2"])])
+        thumb = result["score"].getThumbURL({"region": result["region"], "dimensions": 1400,
+            "format": "png", "min": 0, "max": 1, "palette": ["#8b1e3f", "#d97736", "#f3d36b", "#8bcf8a", "#087f5b"]})
+        image_response = requests.get(thumb, timeout=90)
+        image_response.raise_for_status()
+        story.append(ReportImage(io.BytesIO(image_response.content), width=500, height=270, kind="proportional"))
+        story.extend([Spacer(1, 10), Paragraph("4. Fuentes y limitaciones", styles["Heading2"])])
+        for key in result["layers"]:
+            story.append(Paragraph("<b>" + key + ":</b> " + SOURCES[key], body))
+        story.append(Spacer(1, 6))
+        story.append(Paragraph("El índice es un resultado exploratorio de apoyo a decisiones. No constituye zonificación oficial ni reemplaza verificación de campo, análisis de incertidumbre o validación por especialistas. Las capas tienen resoluciones, periodos y metodologías diferentes; la escala de cálculo no aumenta la resolución nativa de los insumos. Los píxeles sin datos permanecen enmascarados.", body))
+        doc.build(story)
+        buffer.seek(0)
+        return StreamingResponse(buffer, media_type="application/pdf",
+            headers={"Content-Disposition": "attachment; filename=GEOVISOR_PERU_AMC_" + req.objetivo + "_" + str(req.anio) + ".pdf"})
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
