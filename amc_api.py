@@ -67,7 +67,7 @@ def _safe_layer(image, name):
         features.extend(payload.get("features") or [])
         if payload.get("exceededTransferLimit"):
             raise RuntimeError("El AOI intersecta más de 2,000 polígonos ANP. Reduce el área o divide el análisis.")
-    return ee.FeatureCollection({"type": "FeatureCollection", "features": features})
+    return ee.FeatureCollection([ee.Feature(feature) for feature in features])
 
 
 def _criteria(region, year, objective, selected):
