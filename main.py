@@ -458,6 +458,41 @@ def resumen_indices_zona(datos: ConsultaMapa):
         raise HTTPException(status_code=500,detail=str(e))
 
 
+
+@app.post("/clasificar-nieve-ndsi")
+def clasificar_nieve_ndsi(datos: ConsultaMapa, umbral: float = 0.60):
+    """Clasifica nieve mediante NDSI >= umbral (por defecto 0.60)."""
+    try:
+        if not -1.0 <= float(umbral) <= 1.0:
+            raise ValueError("El umbral NDSI debe estar entre -1 y 1.")
+        region = ee.Geometry(datos.geometria)
+        image = obtener_imagen_por_año(datos.anio, region, datos.satelite, datos.nubosidad_max)
+        ndsi = calcular_todos_los_indices(image, "NDSI", datos.anio, datos.satelite).rename("NDSI")
+        snow = ndsi.gte(float(umbral)).selfMask().rename("nieve_ndsi").toByte().clip(region)
+        scale = int(image.get("scale_m").getInfo() or 30)
+        stats = snow.reduceRegion(
+            reducer=ee.Reducer.count(), geometry=region, scale=scale,
+            maxPixels=1e9, bestEffort=True, tileScale=4
+        ).getInfo() or {}
+        pixel_count = int(stats.get("nieve_ndsi") or 0)
+        area_stats = ee.Image.pixelArea().divide(1e6).rename("area_km2").updateMask(snow.mask()).reduceRegion(
+            reducer=ee.Reducer.sum(), geometry=region, scale=scale,
+            maxPixels=1e9, bestEffort=True, tileScale=4
+        ).getInfo() or {}
+        area_km2 = float(area_stats.get("area_km2") or 0)
+        total_area = float(region.area().divide(1e6).getInfo() or 0)
+        map_id = snow.getMapId({"min": 1, "max": 1, "palette": ["#e8fbff"]})
+        return {
+            "status": "success", "indice": "NDSI", "umbral": float(umbral),
+            "regla": "NDSI >= umbral", "tile_url": map_id["tile_fetcher"].url_format,
+            "pixeles_nieve": pixel_count, "area_nieve_km2": round(area_km2, 4),
+            "porcentaje_area": round((area_km2 / total_area * 100), 3) if total_area > 0 else None,
+            "escala_m": scale, "sensor": datos.satelite, "anio": datos.anio
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
 @app.post("/indicadores-ambientales-zona")
 def indicadores_ambientales_zona(datos: ConsultaMapa):
     """Indicadores auxiliares: temperatura MODIS, precipitación CHIRPS, NPP MODIS y estabilidad temporal."""

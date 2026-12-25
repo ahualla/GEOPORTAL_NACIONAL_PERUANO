@@ -79,10 +79,24 @@ def _sernanp_anp_collection(region):
         payload = response.json()
         if payload.get("error"):
             raise RuntimeError("SERNANP devolvió un error al consultar sus polígonos oficiales.")
-        features.extend(payload.get("features") or [])
+        layer_features = payload.get("features") or []
+        for feature_number, feature in enumerate(layer_features):
+            geometry = feature.get("geometry")
+            if not geometry:
+                continue
+            # Earth Engine exige que system:index sea texto. Algunos servicios
+            # ArcGIS publican el id como número o lo omiten; reconstruimos cada
+            # entidad y asignamos un identificador estable y único por capa.
+            properties = dict(feature.get("properties") or {})
+            properties.pop("system:index", None)
+            stable_id = "sernanp_" + str(layer_id) + "_" + str(feature_number)
+            ee_feature = ee.Feature(ee.Geometry(geometry), properties).set("system:index", stable_id)
+            features.append(ee_feature)
         if payload.get("exceededTransferLimit"):
             raise RuntimeError("El AOI intersecta más de 2,000 polígonos ANP. Reduce el área o divide el análisis.")
-    return ee.FeatureCollection([ee.Feature(feature) for feature in features])
+    if not features:
+        return ee.FeatureCollection([])
+    return ee.FeatureCollection(features)
 
 
 def _criteria(region, year, objective, selected):
