@@ -44,18 +44,33 @@ class AMCRequest(BaseModel):
     analisis_base: Dict[str, Any] = Field(default_factory=dict)
 
 def _normalise_weights(weights, layers):
-    selected = [k for k in DEFAULT_WEIGHTS if k in layers]
+    """Valida criterios y pesos sin ocultar entradas inválidas; devuelve pesos que suman 1."""
+    if not isinstance(layers, list) or len(layers) != len(set(layers)):
+        raise ValueError("La selección de criterios contiene duplicados o no es válida.")
+    unknown = [key for key in layers if key not in DEFAULT_WEIGHTS]
+    if unknown:
+        raise ValueError("Criterios AMC no reconocidos: " + ", ".join(map(str, unknown)))
+    selected = list(layers)
     if len(selected) < 2:
         raise ValueError("Selecciona al menos dos criterios para el análisis multicriterio.")
-    vals = {k: max(0.0, min(100.0, float(weights.get(k, DEFAULT_WEIGHTS[k])))) for k in selected}
-    if any(not math.isfinite(v) for v in vals.values()):
-        raise ValueError("Los pesos deben ser números finitos.")
+    vals = {}
+    for key in selected:
+        raw = weights.get(key, DEFAULT_WEIGHTS[key])
+        if isinstance(raw, bool):
+            raise ValueError("El peso de " + key + " debe ser numérico.")
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            raise ValueError("El peso de " + key + " debe ser numérico.")
+        if not math.isfinite(value) or value < 0 or value > 100:
+            raise ValueError("El peso de " + key + " debe estar entre 0 y 100.")
+        vals[key] = value
     if sum(1 for value in vals.values() if value > 0) < 2:
         raise ValueError("Al menos dos criterios deben tener un peso mayor que cero.")
     total = sum(vals.values())
     if total <= 0:
         raise ValueError("La suma de los pesos debe ser mayor que cero.")
-    return {k: v / total for k, v in vals.items()}
+    return {key: value / total for key, value in vals.items()}
 
 def _safe_layer(image, name):
     return image.rename(name).toFloat()
@@ -185,10 +200,17 @@ def _criteria(region, year, objective, selected):
 def _build_result(req):
     if req.objetivo not in ("conservacion", "restauracion", "expansion_urbana", "riesgo_deforestacion"):
         raise ValueError("Objetivo AMC no reconocido.")
+    if not isinstance(req.geometria, dict) or req.geometria.get("type") not in ("Polygon", "MultiPolygon", "GeometryCollection"):
+        raise ValueError("La geometría AMC debe ser Polygon o MultiPolygon GeoJSON consultado en el geovisor.")
+    if req.escala not in (30, 100, 250, 500, 1000):
+        raise ValueError("La escala AMC debe ser 30, 100, 250, 500 o 1000 metros.")
     region = ee.Geometry(req.geometria)
-    selected = [x for x in req.capas if x in DEFAULT_WEIGHTS]
+    selected = list(req.capas)
     weights = _normalise_weights(req.pesos, selected)
     layers = _criteria(region, req.anio, req.objetivo, selected)
+    if set(layers) != set(selected):
+        missing = sorted(set(selected) - set(layers))
+        raise RuntimeError("No se pudieron construir todos los criterios: " + ", ".join(missing))
     # Una suma ponderada normalizada; el enmascaramiento de datos se conserva.
     weighted = None
     for key, image in layers.items():
@@ -209,13 +231,26 @@ def _build_result(req):
     area = ee.Image.pixelArea().divide(1e6).rename("km2").updateMask(score.mask()).reduceRegion(
         reducer=ee.Reducer.sum(), geometry=region, scale=req.escala, maxPixels=1e9, bestEffort=True).getInfo() or {}
     valid_km2 = float(area.get("km2") or 0)
+    criterion_coverage = {}
+    for key, image in layers.items():
+        count_result = image.reduceRegion(
+            reducer=ee.Reducer.count(), geometry=region, scale=req.escala,
+            maxPixels=1e9, bestEffort=True, tileScale=4
+        ).getInfo() or {}
+        criterion_coverage[key] = int(count_result.get(image.bandNames().get(0).getInfo()) or 0)
+    score_count_result = score.reduceRegion(
+        reducer=ee.Reducer.count(), geometry=region, scale=req.escala,
+        maxPixels=1e9, bestEffort=True, tileScale=4
+    ).getInfo() or {}
+    score_count = int(score_count_result.get("indice_multicriterio") or 0)
     grouped = ee.Image.pixelArea().divide(1e6).rename("area_km2").addBands(classes.rename("class_id")).reduceRegion(
         reducer=ee.Reducer.sum().group(groupField=1, groupName="class_id"),
         geometry=region, scale=req.escala, maxPixels=1e9, bestEffort=True).getInfo() or {}
     class_areas = grouped.get("groups", [])
     return {"region": region, "score": score, "stack": stack, "tiles": tiles, "map_url": vis,
             "class_url": class_vis, "stats": stats, "valid_km2": valid_km2, "weights": weights,
-            "class_areas": class_areas, "layers": layers}
+            "class_areas": class_areas, "layers": layers,
+            "criterion_coverage": criterion_coverage, "score_count": score_count}
 
 @router.post("/amc/analizar")
 def analizar_amc(req: AMCRequest):
@@ -233,6 +268,12 @@ def analizar_amc(req: AMCRequest):
                 "fuentes": {k: SOURCES[k] for k in result["layers"]},
                 "contexto_analisis_primario": req.analisis_base,
                 "areas_por_clase": result["class_areas"],
+                "calidad_datos": {
+                    "pixeles_validos_indice": result["score_count"],
+                    "pixeles_validos_por_criterio": result["criterion_coverage"],
+                    "criterios_seleccionados": list(result["layers"].keys()),
+                    "regla_nodata": "El índice compuesto conserva únicamente píxeles con datos válidos en todos los criterios activos; no se imputan ausencias como cero."
+                },
                 "metodo": "Combinación lineal ponderada (WLC); los pesos se normalizan a suma 1.",
                 "nota": "Índice exploratorio de aptitud/prioridad, no equivale a una zonificación oficial ni sustituye evaluaciones de campo. Las áreas protegidas se consultan desde el servicio oficial ArcGIS del SERNANP. La resolución efectiva varía por criterio."}
     except Exception as exc:
