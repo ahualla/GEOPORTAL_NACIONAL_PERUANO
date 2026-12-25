@@ -1291,6 +1291,56 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
         story.append(Paragraph("2. Evolución temporal", sub))
         serie = datos.serie_temporal or []
         if serie:
+            valid_series = []
+            for point in serie:
+                try:
+                    yy, vv = int(point.get("anio")), float(point.get("media"))
+                    if math.isfinite(vv):
+                        valid_series.append((yy, vv))
+                except (TypeError, ValueError):
+                    continue
+            if valid_series:
+                valid_series.sort(key=lambda item: item[0])
+                ys = [item[0] for item in valid_series]
+                vs = [item[1] for item in valid_series]
+                mean_v = sum(vs) / len(vs)
+                mean_y = sum(ys) / len(ys)
+                denom = sum((y - mean_y) ** 2 for y in ys)
+                ols_slope = sum((y - mean_y) * (v - mean_v) for y, v in valid_series) / denom if denom else None
+                pair_slopes = sorted((valid_series[j][1] - valid_series[i][1]) / (valid_series[j][0] - valid_series[i][0])
+                                     for i in range(len(valid_series)) for j in range(i + 1, len(valid_series))
+                                     if valid_series[j][0] != valid_series[i][0])
+                sen_slope = ((pair_slopes[len(pair_slopes)//2] if len(pair_slopes)%2 else
+                              (pair_slopes[len(pair_slopes)//2-1] + pair_slopes[len(pair_slopes)//2])/2)
+                             if pair_slopes else None)
+                kendall_s = sum((1 if valid_series[j][1] > valid_series[i][1] else -1 if valid_series[j][1] < valid_series[i][1] else 0)
+                                for i in range(len(valid_series)) for j in range(i + 1, len(valid_series)))
+                pairs = len(valid_series) * (len(valid_series)-1) // 2
+                tau = kendall_s / pairs if pairs else None
+                trend_rows = [[Paragraph("<b>Estadístico descriptivo</b>",cell),Paragraph("<b>Valor</b>",cell)],
+                              [Paragraph("Pendiente OLS anual",cell),Paragraph(safe(round(ols_slope,6)) if ols_slope is not None else "N/D",cell)],
+                              [Paragraph("Pendiente de Sen anual",cell),Paragraph(safe(round(sen_slope,6)) if sen_slope is not None else "N/D",cell)],
+                              [Paragraph("Kendall τ",cell),Paragraph(safe(round(tau,4)) if tau is not None else "N/D",cell)],
+                              [Paragraph("Años con valor válido",cell),Paragraph(str(len(valid_series)),cell)]]
+                trend_table = Table(trend_rows,colWidths=[260,240],repeatRows=1)
+                trend_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1e3a8a")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("PADDING",(0,0),(-1,-1),4)]))
+                story.append(trend_table)
+                story.append(Paragraph("OLS, Sen y Kendall τ son descriptores de tendencia; no se calcula significancia estadística ni se demuestra causalidad o atribución.", normal))
+                if len(valid_series) > 1:
+                    chart = Drawing(500, 150)
+                    vmin, vmax = min(vs), max(vs)
+                    span = vmax - vmin or 1.0
+                    left, bottom, width, height = 38, 28, 430, 95
+                    chart.add(Line(left,bottom,left+width,bottom,strokeColor=colors.HexColor("#94a3b8")))
+                    chart.add(Line(left,bottom,left,bottom+height,strokeColor=colors.HexColor("#94a3b8")))
+                    pts = [(left+(y-ys[0])/(ys[-1]-ys[0] or 1)*width,bottom+(v-vmin)/span*height) for y,v in valid_series]
+                    for k in range(1,len(pts)):
+                        chart.add(Line(pts[k-1][0],pts[k-1][1],pts[k][0],pts[k][1],strokeColor=colors.HexColor("#0f766e"),strokeWidth=2))
+                    for x,y in pts:
+                        chart.add(Rect(x-2,y-2,4,4,fillColor=colors.HexColor("#1d4ed8"),strokeColor=None))
+                    chart.add(String(left,bottom-14,str(ys[0]),fontSize=7,fillColor=colors.HexColor("#475569")))
+                    chart.add(String(left+width-18,bottom-14,str(ys[-1]),fontSize=7,fillColor=colors.HexColor("#475569")))
+                    story.append(chart)
             sr = [[Paragraph("<b>Año</b>",cell),Paragraph("<b>Media del índice</b>",cell)]]
             sr += [[Paragraph(safe(x.get("anio")),cell),Paragraph(safe(x.get("media")),cell)] for x in serie]
             st = Table(sr, colWidths=[120, 180], repeatRows=1)
