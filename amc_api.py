@@ -1,0 +1,176 @@
+"""Análisis multicriterio ponderado para el Laboratorio Premium de GEOVISOR PERÚ.
+
+Las capas se procesan en Google Earth Engine. Los pesos se normalizan y los
+píxeles sin observaciones permanecen enmascarados; no se imputan como cero.
+"""
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from typing import Dict, Any, List
+import ee
+import io
+import requests
+
+router = APIRouter()
+MAPBIOMAS_C4 = "projects/mapbiomas-public/assets/peru/collection4/mapbiomas_peru_collection4_coverage_v1"
+PALETTE = ["#8b1e3f", "#d97736", "#f3d36b", "#8bcf8a", "#087f5b"]
+DEFAULT_WEIGHTS = {"clc": 30, "protected": 20, "urban": 15, "water": 10, "deforestation": 15, "slope": 10}
+SOURCES = {
+    "clc": "MapBiomas Perú Colección 4 (1985–2025), 30 m",
+    "protected": "WDPA / Protected Planet (polígonos globales; validar contra catastro SERNANP)",
+    "urban": "GHSL Degree of Urbanisation P2023A (1 km)",
+    "water": "JRC Global Surface Water v1.4 (30 m)",
+    "deforestation": "Hansen Global Forest Change v1.12 (2000–2024)",
+    "slope": "NASA SRTM 1 arc-second (aprox. 30 m)"
+}
+
+class AMCRequest(BaseModel):
+    geometria: Dict[str, Any]
+    objetivo: str = "conservacion"
+    anio: int = Field(default=2025, ge=1985, le=2025)
+    pesos: Dict[str, float] = Field(default_factory=lambda: dict(DEFAULT_WEIGHTS))
+    capas: List[str] = Field(default_factory=lambda: list(DEFAULT_WEIGHTS.keys()))
+    escala: int = Field(default=30, ge=30, le=1000)
+
+def _normalise_weights(weights, layers):
+    selected = [k for k in DEFAULT_WEIGHTS if k in layers]
+    if len(selected) < 2:
+        raise ValueError("Selecciona al menos dos criterios para el análisis multicriterio.")
+    vals = {k: max(0.0, min(100.0, float(weights.get(k, DEFAULT_WEIGHTS[k])))) for k in selected}
+    total = sum(vals.values())
+    if total <= 0:
+        raise ValueError("La suma de los pesos debe ser mayor que cero.")
+    return {k: v / total for k, v in vals.items()}
+
+def _safe_layer(image, name):
+    return image.rename(name).toFloat()
+
+def _criteria(region, year, objective, selected):
+    out = {}
+    # MapBiomas: códigos oficiales de la leyenda C4; 27 = no observado.
+    if "clc" in selected:
+        clc = ee.Image(MAPBIOMAS_C4).select("classification_" + str(year)).clip(region)
+        natural = clc.remap([3,4,5,6,11,12,51,82,66,70,23,92,52,61,68,33,34],
+                            [1,1,1,1,1,1,1,1,1,1,0.65,0.65,0.65,0.65,0.6,0.7,0.7], 0)
+        agro = clc.remap([9,15,21,35,40], [0.55,0.45,0.4,0.35,0.35], 0)
+        anthropic = clc.remap([24,30,25,31], [0.05,0.02,0.1,0.15], 0)
+        base = natural.max(agro).max(anthropic).updateMask(clc.neq(0).And(clc.neq(27)))
+        if objective == "restauracion":
+            base = clc.remap([3,4,5,6,11,12,51,82,66,70,9,15,21,35,40,24,30,25],
+                             [0.45,0.5,0.45,0.55,0.8,0.9,0.85,0.85,0.9,0.9,0.7,0.8,0.8,0.8,0.8,0.05,0.05,0.15], 0).updateMask(clc.neq(0).And(clc.neq(27)))
+        elif objective == "expansion_urbana":
+            base = clc.remap([3,4,5,6,11,12,51,82,66,70,9,15,21,35,40,24,30,25,33,34],
+                             [0.05,0.08,0.02,0.04,0.08,0.25,0.08,0.08,0.3,0.35,0.45,0.55,0.65,0.45,0.6,1,0.25,0.7,0.02,0.02], 0).updateMask(clc.neq(0).And(clc.neq(27)))
+        elif objective == "riesgo_deforestacion":
+            base = clc.remap([3,4,5,6,11,12,51,82,66,70,9,15,21,35,40,24,30,25],
+                             [1,0.9,0.8,0.9,0.75,0.7,0.75,0.75,0.8,0.6,0.65,0.55,0.65,0.8,0.6,0.3,0.9,0.6], 0).updateMask(clc.neq(0).And(clc.neq(27)))
+        out["clc"] = _safe_layer(base, "aptitud_clc")
+    if "protected" in selected:
+        pa = ee.FeatureCollection("WCMC/WDPA/current/polygons").filterBounds(region)
+        pa_img = ee.Image.constant(0).byte().paint(pa, 1).clip(region)
+        value = pa_img if objective in ("conservacion", "riesgo_deforestacion") else ee.Image.constant(1).subtract(pa_img)
+        out["protected"] = _safe_layer(value, "areas_protegidas")
+    if "urban" in selected:
+        urban = (ee.ImageCollection("JRC/GHSL/P2023A/GHS_SMOD_V2-0")
+                 .filterDate("2020-01-01", "2021-01-01").select("smod_code").mosaic().clip(region))
+        built = urban.gte(21).unmask(0)
+        if objective == "expansion_urbana":
+            value = built
+        elif objective == "riesgo_deforestacion":
+            value = built.multiply(0.8).add(0.2)
+        else:
+            value = ee.Image.constant(1).subtract(built)
+        out["urban"] = _safe_layer(value, "presion_urbana")
+    if "water" in selected:
+        water = ee.Image("JRC/GSW1_4/GlobalSurfaceWater").select("occurrence").gte(50).unmask(0).clip(region)
+        if objective == "expansion_urbana":
+            value = ee.Image.constant(1).subtract(water)
+        elif objective == "restauracion":
+            value = water.multiply(0.8).add(0.2)
+        else:
+            value = water.multiply(0.65).add(0.35)
+        out["water"] = _safe_layer(value, "agua_superficial")
+    if "deforestation" in selected:
+        hansen = ee.Image("UMD/hansen/global_forest_change_2024_v1_12").clip(region)
+        forest = hansen.select("treecover2000").gte(30)
+        loss = hansen.select("loss").eq(1)
+        if objective == "riesgo_deforestacion":
+            value = loss.multiply(0.8).add(forest.multiply(0.2))
+        elif objective == "restauracion":
+            value = loss.And(forest).toFloat().multiply(0.9).add(loss.Not().multiply(0.1))
+        else:
+            value = loss.Not().toFloat().multiply(0.8).add(forest.toFloat().multiply(0.2))
+        out["deforestation"] = _safe_layer(value, "perdida_bosque")
+    if "slope" in selected:
+        slope = ee.Terrain.slope(ee.Image("USGS/SRTMGL1_003").select("elevation")).clip(region)
+        scaled = slope.divide(45).clamp(0, 1)
+        if objective == "expansion_urbana":
+            scaled = ee.Image.constant(1).subtract(scaled)
+        elif objective == "restauracion":
+            scaled = ee.Image.constant(1).subtract(scaled.subtract(0.35).abs().divide(0.65)).clamp(0, 1)
+        out["slope"] = _safe_layer(scaled, "pendiente")
+    return out
+
+def _build_result(req):
+    region = ee.Geometry(req.geometria)
+    selected = [x for x in req.capas if x in DEFAULT_WEIGHTS]
+    weights = _normalise_weights(req.pesos, selected)
+    layers = _criteria(region, req.anio, req.objetivo, selected)
+    # Una suma ponderada normalizada; el enmascaramiento de datos se conserva.
+    weighted = None
+    for key, image in layers.items():
+        part = image.multiply(weights[key])
+        weighted = part if weighted is None else weighted.add(part)
+    score = weighted.rename("indice_multicriterio").clamp(0, 1).clip(region)
+    classes = score.multiply(5).ceil().clamp(1, 5).rename("clase_aptitud").toByte()
+    stack = score.addBands(classes)
+    for key, image in layers.items():
+        stack = stack.addBands(image.rename("criterio_" + key))
+    vis = score.getMapId({"min": 0, "max": 1, "palette": ["#8b1e3f", "#d97736", "#f3d36b", "#8bcf8a", "#087f5b"]})["tile_fetcher"].url_format
+    class_vis = classes.getMapId({"min": 1, "max": 5, "palette": ["#8b1e3f", "#d97736", "#f3d36b", "#8bcf8a", "#087f5b"]})["tile_fetcher"].url_format
+    tiles = {}
+    for key, image in layers.items():
+        tiles[key] = image.getMapId({"min": 0, "max": 1, "palette": ["#b91c1c", "#facc15", "#15803d"]})["tile_fetcher"].url_format
+    stats = score.reduceRegion(reducer=ee.Reducer.mean().combine(ee.Reducer.stdDev(), "", True).combine(ee.Reducer.minMax(), "", True),
+                               geometry=region, scale=req.escala, maxPixels=1e9, bestEffort=True).getInfo() or {}
+    area = ee.Image.pixelArea().divide(1e6).rename("km2").updateMask(score.mask()).reduceRegion(
+        reducer=ee.Reducer.sum(), geometry=region, scale=req.escala, maxPixels=1e9, bestEffort=True).getInfo() or {}
+    valid_km2 = float(area.get("km2") or 0)
+    return {"region": region, "score": score, "stack": stack, "tiles": tiles, "map_url": vis,
+            "class_url": class_vis, "stats": stats, "valid_km2": valid_km2, "weights": weights,
+            "layers": layers}
+
+@router.post("/amc/analizar")
+def analizar_amc(req: AMCRequest):
+    try:
+        result = _build_result(req)
+        stats = result["stats"]
+        return {"status": "success", "objetivo": req.objetivo, "anio": req.anio,
+                "indice_tile_url": result["map_url"], "clases_tile_url": result["class_url"],
+                "criterios_tile_urls": result["tiles"], "pesos_normalizados": result["weights"],
+                "estadisticas": {"media": stats.get("indice_multicriterio_mean"),
+                    "desviacion": stats.get("indice_multicriterio_stdDev"),
+                    "minimo": stats.get("indice_multicriterio_min"),
+                    "maximo": stats.get("indice_multicriterio_max"),
+                    "area_valida_km2": result["valid_km2"]},
+                "fuentes": {k: SOURCES[k] for k in result["layers"]},
+                "metodo": "Combinación lineal ponderada (WLC); los pesos se normalizan a suma 1.",
+                "nota": "Índice exploratorio de aptitud/prioridad, no equivale a una zonificación oficial ni sustituye evaluaciones de campo. WDPA es una fuente global y debe contrastarse con el catastro oficial SERNANP. La resolución efectiva varía por criterio."}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+@router.post("/amc/descargar-geotiff")
+def descargar_amc_geotiff(req: AMCRequest):
+    try:
+        result = _build_result(req)
+        region = result["region"]
+        url = result["stack"].getDownloadURL({"name": "GEOVISOR_PERU_AMC_" + req.objetivo,
+            "scale": req.escala, "region": region, "format": "GEO_TIFF", "filePerBand": False})
+        response = requests.get(url, timeout=180)
+        response.raise_for_status()
+        if response.content[:4] not in (b"II*\\x00", b"MM\\x00*"):
+            raise RuntimeError("Earth Engine no devolvió un GeoTIFF válido; reduce el área de estudio.")
+        return StreamingResponse(io.BytesIO(response.content), media_type="image/tiff",
+            headers={"Content-Disposition": "attachment; filename=GEOVISOR_PERU_AMC_" + req.objetivo + ".tif"})
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
