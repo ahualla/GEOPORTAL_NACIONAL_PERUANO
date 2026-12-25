@@ -40,7 +40,7 @@ class AMCRequest(BaseModel):
     objetivo: str = "conservacion"
     anio: int = Field(default=2025, ge=1985, le=2025)
     pesos: Dict[str, float] = Field(default_factory=lambda: dict(DEFAULT_WEIGHTS))
-    capas: List[str] = Field(default_factory=lambda: list(DEFAULT_WEIGHTS.keys()))
+    capas: List[str] = Field(default_factory=lambda: [key for key in DEFAULT_WEIGHTS if key != "primary"])
     escala: int = Field(default=30, ge=30, le=1000)
     analisis_base: Dict[str, Any] = Field(default_factory=dict)
 
