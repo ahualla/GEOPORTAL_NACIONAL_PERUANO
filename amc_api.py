@@ -29,7 +29,7 @@ SOURCES = {
     "protected": "SERNANP · servicio ArcGIS oficial de ANP (administración nacional definitiva/transitoria, regional y privada)",
     "urban": "GHSL Degree of Urbanisation P2023A (1 km)",
     "water": "JRC Global Surface Water v1.4 (30 m)",
-    "deforestation": "Hansen Global Forest Change v1.12 (2000–2024)",
+    "deforestation": "MapBiomas Perú Colección 4 · pérdida de vegetación natural derivada de trayectorias CLC (1990–año seleccionado), 30 m",
     "slope": "NASA SRTM 1 arc-second (aprox. 30 m)"
 }
 
@@ -124,16 +124,30 @@ def _criteria(region, year, objective, selected):
             value = water.multiply(0.65).add(0.35)
         out["water"] = _safe_layer(value, "agua_superficial")
     if "deforestation" in selected:
-        hansen = ee.Image("UMD/hansen/global_forest_change_2024_v1_12").clip(region)
-        forest = hansen.select("treecover2000").gte(30)
-        loss = hansen.select("loss").eq(1)
-        if objective == "riesgo_deforestacion":
-            value = loss.multiply(0.8).add(forest.multiply(0.2))
-        elif objective == "restauracion":
-            value = loss.And(forest).toFloat().multiply(0.9).add(loss.Not().multiply(0.1))
+        # Deriva pérdida de vegetación natural desde la trayectoria anual CLC
+        # de MapBiomas Perú C4; no se presenta como una capa independiente.
+        baseline_year = 1990 if year > 1990 else 1985
+        mb = ee.Image(MAPBIOMAS_C4)
+        natural_ids = [3, 4, 5, 6, 11, 12, 51, 82, 66, 70]
+        if year > baseline_year:
+            base = mb.select("classification_" + str(baseline_year)).clip(region)
+            current = mb.select("classification_" + str(year)).clip(region)
+            valid = base.neq(27).And(base.neq(0)).And(current.neq(27)).And(current.neq(0))
+            natural_start = base.remap(natural_ids, [1] * len(natural_ids), 0).eq(1)
+            natural_end = current.remap(natural_ids, [1] * len(natural_ids), 0).eq(1)
+            loss = natural_start.And(natural_end.Not()).updateMask(valid)
         else:
-            value = loss.Not().toFloat().multiply(0.8).add(forest.toFloat().multiply(0.2))
-        out["deforestation"] = _safe_layer(value, "perdida_bosque")
+            current = mb.select("classification_" + str(year)).clip(region)
+            valid = current.neq(27).And(current.neq(0))
+            natural_end = current.remap(natural_ids, [1] * len(natural_ids), 0).eq(1)
+            loss = ee.Image.constant(0).updateMask(valid)
+        if objective == "riesgo_deforestacion":
+            value = loss.toFloat().multiply(0.8).add(natural_end.toFloat().multiply(0.2))
+        elif objective == "restauracion":
+            value = loss.toFloat().multiply(0.9).add(ee.Image.constant(1).subtract(natural_end).toFloat().multiply(0.1))
+        else:
+            value = loss.Not().toFloat().multiply(0.8).add(natural_end.toFloat().multiply(0.2))
+        out["deforestation"] = _safe_layer(value.updateMask(valid), "perdida_vegetacion_mapbiomas")
     if "slope" in selected:
         slope = ee.Terrain.slope(ee.Image("USGS/SRTMGL1_003").select("elevation")).clip(region)
         scaled = slope.divide(45).clamp(0, 1)
