@@ -312,13 +312,30 @@ def _build_result(req):
     area = ee.Image.pixelArea().divide(1e6).rename("km2").updateMask(score.mask()).reduceRegion(
         reducer=ee.Reducer.sum(), geometry=region, scale=req.escala, maxPixels=1e9, bestEffort=True).getInfo() or {}
     valid_km2 = float(area.get("km2") or 0)
+    criterion_stack = ee.Image.cat([image.rename(key) for key, image in layers.items()])
+    criterion_reducer = (ee.Reducer.mean()
+        .combine(ee.Reducer.stdDev(), "", True)
+        .combine(ee.Reducer.minMax(), "", True)
+        .combine(ee.Reducer.count(), "", True))
+    criterion_result = criterion_stack.reduceRegion(
+        reducer=criterion_reducer, geometry=region, scale=req.escala,
+        maxPixels=1e9, bestEffort=True, tileScale=4
+    ).getInfo() or {}
     criterion_coverage = {}
-    for key, image in layers.items():
-        count_result = image.reduceRegion(
-            reducer=ee.Reducer.count(), geometry=region, scale=req.escala,
-            maxPixels=1e9, bestEffort=True, tileScale=4
-        ).getInfo() or {}
-        criterion_coverage[key] = int(count_result.get(image.bandNames().get(0).getInfo()) or 0)
+    criterion_diagnostics = {}
+    for key in layers:
+        count = int(criterion_result.get(key + "_count") or 0)
+        mean_value = criterion_result.get(key + "_mean")
+        criterion_coverage[key] = count
+        criterion_diagnostics[key] = {
+            "media": float(mean_value) if mean_value is not None else None,
+            "desviacion": float(criterion_result[key + "_stdDev"]) if criterion_result.get(key + "_stdDev") is not None else None,
+            "minimo": float(criterion_result[key + "_min"]) if criterion_result.get(key + "_min") is not None else None,
+            "maximo": float(criterion_result[key + "_max"]) if criterion_result.get(key + "_max") is not None else None,
+            "pixeles_validos": count,
+            "peso_normalizado": weights[key],
+            "contribucion_media_ponderada": float(mean_value) * weights[key] if mean_value is not None else None
+        }
     score_count_result = score.reduceRegion(
         reducer=ee.Reducer.count(), geometry=region, scale=req.escala,
         maxPixels=1e9, bestEffort=True, tileScale=4
@@ -336,7 +353,7 @@ def _build_result(req):
     return {"region": region, "score": score, "stack": stack, "tiles": tiles, "map_url": vis,
             "class_url": class_vis, "stats": stats, "valid_km2": valid_km2, "weights": weights,
             "class_areas": class_areas, "layers": layers,
-            "criterion_coverage": criterion_coverage, "score_count": score_count, "aoi_pixel_count": aoi_pixel_count,
+            "criterion_coverage": criterion_coverage, "criterion_diagnostics": criterion_diagnostics, "score_count": score_count, "aoi_pixel_count": aoi_pixel_count,
             "primary_metadata": primary_metadata}
 
 @router.post("/amc/analizar")
@@ -362,6 +379,7 @@ def analizar_amc(req: AMCRequest):
                     "cobertura_valida_indice_pct": round(result["score_count"] / result["aoi_pixel_count"] * 100, 2) if result["aoi_pixel_count"] else None,
                     "pixeles_validos_por_criterio": result["criterion_coverage"],
                     "cobertura_por_criterio_pct": {key: round(count / result["aoi_pixel_count"] * 100, 2) if result["aoi_pixel_count"] else None for key, count in result["criterion_coverage"].items()},
+                    "diagnostico_criterios": result["criterion_diagnostics"],
                     "criterios_seleccionados": list(result["layers"].keys()),
                     "regla_nodata": "El índice compuesto conserva únicamente píxeles con datos válidos en todos los criterios activos; no se imputan ausencias como cero."
                 },
@@ -489,6 +507,18 @@ def descargar_amc_pdf(req: AMCRequest):
             ("PADDING",(0,0),(-1,-1),4)]))
         story.append(coverage_table)
         story.append(Paragraph("*La cobertura es el porcentaje de píxeles válidos del criterio respecto al total de píxeles muestreados del AOI a la escala de cálculo. No representa precisión temática ni resolución nativa.", small))
+        story.append(Paragraph("Diagnóstico estadístico por criterio", body))
+        diagnostic_rows = [["Criterio", "Media", "Desv. est.", "Peso (%)", "Contribución"]]
+        for key, item in result["criterion_diagnostics"].items():
+            diagnostic_rows.append([safe(key), safe(round(item["media"],4) if item["media"] is not None else "N/D"),
+                safe(round(item["desviacion"],4) if item["desviacion"] is not None else "N/D"),
+                f'{item["peso_normalizado"]*100:.1f}',
+                safe(round(item["contribucion_media_ponderada"],4) if item["contribucion_media_ponderada"] is not None else "N/D")])
+        diagnostic_table = Table(diagnostic_rows, colWidths=[125,75,85,75,100], repeatRows=1)
+        diagnostic_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1e3a8a")),("TEXTCOLOR",(0,0),(-1,0),colors.white),
+            ("GRID",(0,0),(-1,-1),0.3,colors.HexColor("#cbd5e1")),("PADDING",(0,0),(-1,-1),3)]))
+        story.append(diagnostic_table)
+        story.append(Paragraph("La contribución media ponderada es el producto entre la media espacial del criterio y su peso normalizado. Es un resumen descriptivo; no equivale a importancia causal ni a una medida de sensibilidad del modelo.", small))
         story.append(Paragraph("4. Distribución espacial por clases", heading))
         class_names = {1:"Muy baja",2:"Baja",3:"Media",4:"Alta",5:"Muy alta"}
         total_class_area = sum(float(item.get("sum", 0) or 0) for item in result["class_areas"])
