@@ -10,6 +10,7 @@ from typing import Dict, Any, List
 import ee
 import io
 import json
+import math
 import requests
 try:
     from reportlab.lib.pagesizes import A4
@@ -46,6 +47,10 @@ def _normalise_weights(weights, layers):
     if len(selected) < 2:
         raise ValueError("Selecciona al menos dos criterios para el análisis multicriterio.")
     vals = {k: max(0.0, min(100.0, float(weights.get(k, DEFAULT_WEIGHTS[k])))) for k in selected}
+    if any(not math.isfinite(v) for v in vals.values()):
+        raise ValueError("Los pesos deben ser números finitos.")
+    if sum(1 for value in vals.values() if value > 0) < 2:
+        raise ValueError("Al menos dos criterios deben tener un peso mayor que cero.")
     total = sum(vals.values())
     if total <= 0:
         raise ValueError("La suma de los pesos debe ser mayor que cero.")
@@ -109,9 +114,12 @@ def _criteria(region, year, objective, selected):
                  .filterDate("2020-01-01", "2021-01-01").select("smod_code").mosaic().clip(region))
         built = urban.gte(21).unmask(0)
         if objective == "expansion_urbana":
-            value = built
+            # Favorece zonas próximas al tejido urbano, pero no los píxeles ya urbanizados.
+            distance_m = built.fastDistanceTransform(100).sqrt().multiply(1000)
+            value = distance_m.divide(10000).multiply(-1).exp().multiply(ee.Image.constant(1).subtract(built))
         elif objective == "riesgo_deforestacion":
-            value = built.multiply(0.8).add(0.2)
+            distance_m = built.fastDistanceTransform(100).sqrt().multiply(1000)
+            value = built.multiply(0.8).add(distance_m.divide(20000).multiply(-1).exp().multiply(0.2))
         else:
             value = ee.Image.constant(1).subtract(built)
         out["urban"] = _safe_layer(value, "presion_urbana")
@@ -160,6 +168,8 @@ def _criteria(region, year, objective, selected):
     return out
 
 def _build_result(req):
+    if req.objetivo not in ("conservacion", "restauracion", "expansion_urbana", "riesgo_deforestacion"):
+        raise ValueError("Objetivo AMC no reconocido.")
     region = ee.Geometry(req.geometria)
     selected = [x for x in req.capas if x in DEFAULT_WEIGHTS]
     weights = _normalise_weights(req.pesos, selected)
