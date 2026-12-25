@@ -24,14 +24,15 @@ except ImportError:
 router = APIRouter()
 MAPBIOMAS_C4 = "projects/mapbiomas-public/assets/peru/collection4/mapbiomas_peru_collection4_coverage_v1"
 PALETTE = ["#8b1e3f", "#d97736", "#f3d36b", "#8bcf8a", "#087f5b"]
-DEFAULT_WEIGHTS = {"clc": 30, "protected": 20, "urban": 15, "water": 10, "deforestation": 15, "slope": 10}
+DEFAULT_WEIGHTS = {"clc": 25, "protected": 15, "urban": 10, "water": 10, "deforestation": 15, "slope": 10, "primary": 15}
 SOURCES = {
     "clc": "MapBiomas Perú Colección 4 (1985–2025), 30 m",
     "protected": "SERNANP · servicio ArcGIS oficial de ANP (administración nacional definitiva/transitoria, regional y privada)",
     "urban": "GHSL Degree of Urbanisation P2023A (1 km)",
     "water": "JRC Global Surface Water v1.4 (30 m)",
     "deforestation": "MapBiomas Perú Colección 4 · pérdida de vegetación natural derivada de trayectorias CLC (1990–año seleccionado), 30 m",
-    "slope": "NASA SRTM 1 arc-second (aprox. 30 m)"
+    "slope": "NASA SRTM 1 arc-second (aprox. 30 m)",
+    "primary": "Variable del análisis primario del geovisor · composiciones anuales muestreadas · normalización P5–P95 dentro del AOI"
 }
 
 class AMCRequest(BaseModel):
@@ -114,8 +115,71 @@ def _sernanp_anp_collection(region):
     return ee.FeatureCollection(features)
 
 
-def _criteria(region, year, objective, selected):
+def _primary_index_layer(region, base, scale):
+    """Construye el criterio primario con el mismo motor espectral/radar del geovisor."""
+    if not isinstance(base, dict):
+        raise ValueError("El criterio primario requiere el contexto del análisis principal.")
+    sensor = str(base.get("sensor") or "").strip()
+    index = str(base.get("indice") or "").strip().upper()
+    try:
+        start, end = int(base.get("anio_inicio")), int(base.get("anio_final"))
+    except (TypeError, ValueError):
+        raise ValueError("El periodo del análisis primario no es válido.")
+    if sensor not in ("Landsat", "Sentinel", "Sentinel 1"):
+        raise ValueError("El sensor primario no es compatible con el AMC.")
+    if start > end:
+        raise ValueError("El año inicial del análisis primario no puede superar al final.")
+    direction = str(base.get("orientacion_primaria") or "auto").lower()
+    if direction == "auto":
+        direction = "bajo" if index in {"BSI", "BAI", "NDBI", "LST"} else "alto"
+    if direction not in ("alto", "bajo"):
+        raise ValueError("La orientación del criterio primario debe ser alto o bajo.")
+    cloud = base.get("nubosidad_max")
+    cloud = 80 if cloud is None else int(cloud)
+    # Hasta cinco años equidistantes para representar el periodo sin lanzar decenas de consultas.
+    if start == end:
+        years = [start]
+    else:
+        step = max(1, math.ceil((end - start) / 4))
+        years = list(range(start, end + 1, step))
+        if years[-1] != end:
+            years.append(end)
+    # Importación en tiempo de ejecución: main.py ya terminó de registrar el router.
+    from main import obtener_imagen_por_año, calcular_todos_los_indices
+    annual_images = []
+    for sample_year in years:
+        source = obtener_imagen_por_año(sample_year, region, sensor, cloud)
+        index_image = calcular_todos_los_indices(source, index, sample_year, sensor)
+        annual_images.append(index_image.rename("primary_index").toFloat())
+    composite = ee.ImageCollection.fromImages(annual_images).median().clip(region)
+    pcts = composite.reduceRegion(
+        reducer=ee.Reducer.percentile([5, 95]), geometry=region, scale=scale,
+        maxPixels=1e9, bestEffort=True, tileScale=4
+    ).getInfo() or {}
+    low, high = pcts.get("primary_index_p5"), pcts.get("primary_index_p95")
+    if low is None or high is None:
+        raise ValueError("El índice primario no tiene píxeles válidos en el área seleccionada.")
+    low, high = float(low), float(high)
+    if not math.isfinite(low) or not math.isfinite(high) or high <= low:
+        raise ValueError("El índice primario no presenta un rango válido para normalizar P5–P95.")
+    normalized = composite.subtract(low).divide(high - low).clamp(0, 1)
+    if direction == "bajo":
+        normalized = ee.Image.constant(1).subtract(normalized)
+    metadata = {
+        "sensor": sensor, "indice": index, "anio_inicio": start, "anio_final": end,
+        "anios_muestreados": years, "orientacion": direction,
+        "percentil_5": low, "percentil_95": high,
+        "metodo": "Mediana de composiciones anuales muestreadas; normalización P5–P95 dentro del AOI."
+    }
+    return _safe_layer(normalized, "criterio_primario"), metadata
+
+
+def _criteria(region, year, objective, selected, analisis_base=None, scale=30):
     out = {}
+    primary_metadata = None
+    if "primary" in selected:
+        primary_layer, primary_metadata = _primary_index_layer(region, analisis_base or {}, scale)
+        out["primary"] = primary_layer
     # MapBiomas: códigos oficiales de la leyenda C4; 27 = no observado.
     if "clc" in selected:
         clc = ee.Image(MAPBIOMAS_C4).select("classification_" + str(year)).clip(region)
@@ -195,7 +259,7 @@ def _criteria(region, year, objective, selected):
         elif objective == "restauracion":
             scaled = ee.Image.constant(1).subtract(scaled.subtract(0.35).abs().divide(0.65)).clamp(0, 1)
         out["slope"] = _safe_layer(scaled, "pendiente")
-    return out
+    return out, primary_metadata
 
 def _build_result(req):
     if req.objetivo not in ("conservacion", "restauracion", "expansion_urbana", "riesgo_deforestacion"):
@@ -207,7 +271,7 @@ def _build_result(req):
     region = ee.Geometry(req.geometria)
     selected = list(req.capas)
     weights = _normalise_weights(req.pesos, selected)
-    layers = _criteria(region, req.anio, req.objetivo, selected)
+    layers, primary_metadata = _criteria(region, req.anio, req.objetivo, selected, req.analisis_base, req.escala)
     if set(layers) != set(selected):
         missing = sorted(set(selected) - set(layers))
         raise RuntimeError("No se pudieron construir todos los criterios: " + ", ".join(missing))
@@ -250,7 +314,8 @@ def _build_result(req):
     return {"region": region, "score": score, "stack": stack, "tiles": tiles, "map_url": vis,
             "class_url": class_vis, "stats": stats, "valid_km2": valid_km2, "weights": weights,
             "class_areas": class_areas, "layers": layers,
-            "criterion_coverage": criterion_coverage, "score_count": score_count}
+            "criterion_coverage": criterion_coverage, "score_count": score_count,
+            "primary_metadata": primary_metadata}
 
 @router.post("/amc/analizar")
 def analizar_amc(req: AMCRequest):
@@ -267,6 +332,7 @@ def analizar_amc(req: AMCRequest):
                     "area_valida_km2": result["valid_km2"]},
                 "fuentes": {k: SOURCES[k] for k in result["layers"]},
                 "contexto_analisis_primario": req.analisis_base,
+                "criterio_primario": result.get("primary_metadata"),
                 "areas_por_clase": result["class_areas"],
                 "calidad_datos": {
                     "pixeles_validos_indice": result["score_count"],
@@ -275,7 +341,7 @@ def analizar_amc(req: AMCRequest):
                     "regla_nodata": "El índice compuesto conserva únicamente píxeles con datos válidos en todos los criterios activos; no se imputan ausencias como cero."
                 },
                 "metodo": "Combinación lineal ponderada (WLC); los pesos se normalizan a suma 1.",
-                "nota": "Índice exploratorio de aptitud/prioridad, no equivale a una zonificación oficial ni sustituye evaluaciones de campo. Las áreas protegidas se consultan desde el servicio oficial ArcGIS del SERNANP. La resolución efectiva varía por criterio."}
+                "nota": "Índice exploratorio de aptitud/prioridad, no equivale a una zonificación oficial ni sustituye evaluaciones de campo. El criterio primario se calcula con el índice, sensor y periodo heredados del geovisor, muestreando hasta cinco años y normalizando P5–P95 dentro del AOI; revisa la orientación alto/bajo antes de interpretar. Las áreas protegidas se consultan desde el servicio oficial ArcGIS del SERNANP. La resolución efectiva varía por criterio."}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
