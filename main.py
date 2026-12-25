@@ -1030,7 +1030,22 @@ def clc_descargar_pdf(datos: ConsultaMapa):
         r = _clc_export_layers(datos)
         region, years = r["region"], r["years"]
         buffer = io.BytesIO()
-        doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=34, leftMargin=34, topMargin=38, bottomMargin=38)
+        doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=34, leftMargin=34, topMargin=48, bottomMargin=44)
+        def page_chrome(canvas, document):
+            canvas.saveState()
+            width, height = A4
+            canvas.setStrokeColor(colors.HexColor("#dbe5e1"))
+            canvas.line(34, 34, width - 34, 34)
+            canvas.setFont("Helvetica", 7)
+            canvas.setFillColor(colors.HexColor("#64748b"))
+            canvas.drawString(34, 22, "GEOVISOR PERÚ · MapBiomas Perú Colección 4")
+            canvas.drawRightString(width - 34, 22, f"Página {document.page}")
+            if document.page > 1:
+                canvas.setFont("Helvetica-Bold", 7)
+                canvas.setFillColor(colors.HexColor("#176B5B"))
+                canvas.drawString(34, height - 25, "INFORME CLC MULTITEMPORAL · RESULTADOS Y TRAZABILIDAD")
+                canvas.line(34, height - 31, width - 34, height - 31)
+            canvas.restoreState()
         styles = getSampleStyleSheet()
         title = ParagraphStyle("CLCTitle", parent=styles["Title"], fontSize=19, leading=23, textColor=colors.HexColor("#123B35"), alignment=1, spaceAfter=8)
         sub = ParagraphStyle("CLCSub", parent=styles["Heading2"], fontSize=11, textColor=colors.HexColor("#176B5B"), spaceBefore=12, spaceAfter=6)
@@ -1041,6 +1056,8 @@ def clc_descargar_pdf(datos: ConsultaMapa):
             Paragraph("GEOVISOR PERÚ · INFORME CLC MULTITEMPORAL", title),
             Paragraph("MapBiomas Perú · Colección 4 · Cobertura y uso del suelo", normal),
             Paragraph("Periodo: <b>" + str(years[0]) + "–" + str(years[-1]) + "</b> · Resolución: <b>30 m</b> · Mapas anuales analizados: <b>" + str(len(years)) + "</b>", normal),
+            Paragraph("RESUMEN EJECUTIVO", sub),
+            Paragraph("Se comparan mapas anuales de cobertura y uso del suelo de MapBiomas Perú Colección 4. La estabilidad y las transiciones se calculan únicamente sobre píxeles con observación válida durante el intervalo completo; los sectores sin datos no se imputan como una clase ni se interpretan como estabilidad.", normal),
             Paragraph("1. Indicadores territoriales", sub)
         ]
         metric_rows = [[Paragraph("<b>Indicador</b>",cell),Paragraph("<b>Resultado</b>",cell)]]
@@ -1132,7 +1149,7 @@ def clc_descargar_pdf(datos: ConsultaMapa):
         story.append(ct)
         story.append(Paragraph("5. Matriz de transiciones: principales cambios",sub))
         trans_rows = [[Paragraph("<b>Clase inicial</b>",cell),Paragraph("<b>Clase final</b>",cell),Paragraph("<b>Área km²</b>",cell),Paragraph("<b>Tipo</b>",cell)]]
-        for t in r["transitions"][:35]:
+        for t in r["transitions"]:
             trans_rows.append([Paragraph(safe(t["from_class"]),cell),Paragraph(safe(t["to_class"]),cell),Paragraph(safe(round(t["area_km2"],4)),cell),Paragraph("Cambio" if t["changed"] else "Estable",cell)])
         tt=Table(trans_rows,colWidths=[155,155,75,75],repeatRows=1)
         tt.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#92400e")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.3,colors.HexColor("#cbd5e1")),("PADDING",(0,0),(-1,-1),4)]))
@@ -1140,7 +1157,7 @@ def clc_descargar_pdf(datos: ConsultaMapa):
         story.append(Paragraph("6. Metodología, interpretación y limitaciones",sub))
         story.append(Paragraph("Se utilizaron directamente los mapas anuales oficiales de MapBiomas Perú, Colección 4, basados en Landsat a 30 m. La metodología de la colección integra mosaicos anuales, variables espectrales, temporales, texturales y topográficas, clasificación Random Forest, posclasificación, integración y validación. Este informe realiza el análisis espacial de esos mapas para el polígono seleccionado; no reproduce ni sustituye el entrenamiento ni la validación del clasificador original. Para calcular estabilidad del intervalo se consideran únicamente píxeles con clases observadas y válidas durante todos los años seleccionados; la clase No observado se excluye de los cambios y se reporta por separado.",normal))
         story.append(Paragraph("Fuente de datos: MapBiomas Perú, Colección 4.0. Asset: "+safe(MAPBIOMAS_PERU_C4)+". Cite MapBiomas Perú y la versión de colección al reutilizar los productos.",normal))
-        doc.build(story)
+        doc.build(story, onFirstPage=page_chrome, onLaterPages=page_chrome)
         buffer.seek(0)
         return StreamingResponse(buffer,media_type="application/pdf",headers={"Content-Disposition":"attachment; filename=INFORME_CLC_MAPBIOMAS_"+str(years[0])+"_"+str(years[-1])+".pdf"})
     except Exception as e:
