@@ -114,9 +114,12 @@ def _sernanp_anp_collection(region):
                 if not geometry:
                     continue
                 properties = dict(feature.get("properties") or {})
-                properties.pop("system:index", None)
-                stable_id = "sernanp_" + str(layer_id) + "_" + str(feature_number)
-                found.append(ee.Feature(ee.Geometry(geometry), properties).set("system:index", stable_id))
+                # Los identificadores del sistema son metadatos reservados de EE.
+                # Nunca importar ni asignar system:index desde servicios externos.
+                properties = {key: value for key, value in properties.items()
+                              if str(key).strip().lower() != "system:index"
+                              and not str(key).strip().lower().startswith("system:")}
+                found.append(ee.Feature(ee.Geometry(geometry), properties))
             offset += len(layer_features)
             if not payload.get("exceededTransferLimit") and len(layer_features) < page_size:
                 break
@@ -317,8 +320,11 @@ def _geojson_to_ee_geometry(geojson):
             if not geometry:
                 continue
             properties = dict((feature or {}).get("properties") or {})
-            properties.pop("system:index", None)
-            ee_features.append(ee.Feature(ee.Geometry(geometry), properties).set("system:index", "aoi_" + str(position)))
+            # No propagar metadatos reservados ni índices numéricos del GeoJSON.
+            properties = {key: value for key, value in properties.items()
+                          if str(key).strip().lower() != "system:index"
+                          and not str(key).strip().lower().startswith("system:")}
+            ee_features.append(ee.Feature(ee.Geometry(geometry), properties))
         if not ee_features:
             raise ValueError("La FeatureCollection no contiene geometrías válidas.")
         return ee.FeatureCollection(ee_features).geometry()
@@ -346,14 +352,39 @@ AMC_OBJECTIVE_ALIASES = {
 }
 
 def _normalise_objective(value):
-    """Acepta claves API y etiquetas visibles del selector, con/sin tildes."""
+    """Normaliza claves, etiquetas con tildes y variantes de puntuación del selector."""
     import unicodedata
     raw = str(value or "").strip().lower()
     normalized = unicodedata.normalize("NFKD", raw)
     normalized = "".join(ch for ch in normalized if not unicodedata.combining(ch))
-    normalized = re.sub(r"[^a-z0-9_ ]+", " ", normalized.replace("-", " ").replace("/", " "))
+    # Trata guiones bajos, barras, guiones y puntuación como separadores equivalentes.
+    normalized = re.sub(r"[^a-z0-9]+", " ", normalized)
     normalized = " ".join(normalized.split())
-    canonical = AMC_OBJECTIVE_ALIASES.get(raw) or AMC_OBJECTIVE_ALIASES.get(normalized)
+    aliases = {
+        "conservacion": "conservacion",
+        "conservacion de ecosistemas": "conservacion",
+        "restauracion": "restauracion",
+        "restauracion ecologica": "restauracion",
+        "expansion urbana": "expansion_urbana",
+        "aptitud urbana": "expansion_urbana",
+        "aptitud para expansion urbana": "expansion_urbana",
+        "aptitud para expansion urbana exploratoria": "expansion_urbana",
+        "riesgo deforestacion": "riesgo_deforestacion",
+        "riesgo de deforestacion": "riesgo_deforestacion",
+        "riesgo presion de deforestacion": "riesgo_deforestacion",
+        "presion de deforestacion": "riesgo_deforestacion",
+        "conectividad ecologica": "conectividad_ecologica",
+        "aptitud agroforestal": "aptitud_agroforestal",
+        "aptitud agroforestal exploratoria": "aptitud_agroforestal",
+        "priorizacion hidrica": "priorizacion_hidrica",
+        "priorizacion para conservacion hidrica": "priorizacion_hidrica",
+        "conservacion hidrica": "priorizacion_hidrica",
+        "degradacion vegetal": "degradacion_vegetal",
+        "degradacion de cobertura vegetal": "degradacion_vegetal",
+        "presion antropica": "presion_antropica",
+        "presion antropica territorial": "presion_antropica"
+    }
+    canonical = aliases.get(normalized)
     if not canonical:
         raise ValueError("Objetivo AMC no reconocido: " + (raw or "(vacío)") +
                          ". Selecciona uno de los nueve objetivos disponibles.")
