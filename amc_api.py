@@ -11,6 +11,7 @@ import ee
 import io
 import json
 import math
+import re
 import requests
 from concurrent.futures import ThreadPoolExecutor
 try:
@@ -329,7 +330,7 @@ def _geojson_to_ee_geometry(geojson):
 AMC_OBJECTIVE_ALIASES = {
     "conservacion": "conservacion", "conservacion de ecosistemas": "conservacion",
     "restauracion": "restauracion", "restauracion ecologica": "restauracion",
-    "expansion_urbana": "expansion_urbana", "aptitud urbana": "expansion_urbana",
+    "expansion_urbana": "expansion_urbana", "aptitud_urbana": "expansion_urbana", "aptitud urbana": "expansion_urbana",
     "aptitud para expansion urbana": "expansion_urbana", "aptitud para expansion urbana exploratoria": "expansion_urbana",
     "riesgo_deforestacion": "riesgo_deforestacion", "riesgo presion de deforestacion": "riesgo_deforestacion",
     "riesgo de deforestacion": "riesgo_deforestacion", "presion de deforestacion": "riesgo_deforestacion",
@@ -350,7 +351,7 @@ def _normalise_objective(value):
     raw = str(value or "").strip().lower()
     normalized = unicodedata.normalize("NFKD", raw)
     normalized = "".join(ch for ch in normalized if not unicodedata.combining(ch))
-    normalized = " ".join(normalized.replace("-", " ").replace("/", " ").split())
+    normalized = re.sub(r"[^a-z0-9_ ]+", " ", normalized.replace("-", " ").replace("/", " "))\n    normalized = " ".join(normalized.split())
     canonical = AMC_OBJECTIVE_ALIASES.get(raw) or AMC_OBJECTIVE_ALIASES.get(normalized)
     if not canonical:
         raise ValueError("Objetivo AMC no reconocido: " + (raw or "(vacío)") +
