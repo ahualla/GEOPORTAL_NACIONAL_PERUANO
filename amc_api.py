@@ -326,7 +326,40 @@ def _geojson_to_ee_geometry(geojson):
     return ee.Geometry(geojson)
 
 
+AMC_OBJECTIVE_ALIASES = {
+    "conservacion": "conservacion", "conservacion de ecosistemas": "conservacion",
+    "restauracion": "restauracion", "restauracion ecologica": "restauracion",
+    "expansion_urbana": "expansion_urbana", "aptitud urbana": "expansion_urbana",
+    "aptitud para expansion urbana": "expansion_urbana", "aptitud para expansion urbana exploratoria": "expansion_urbana",
+    "riesgo_deforestacion": "riesgo_deforestacion", "riesgo presion de deforestacion": "riesgo_deforestacion",
+    "riesgo de deforestacion": "riesgo_deforestacion", "presion de deforestacion": "riesgo_deforestacion",
+    "conectividad_ecologica": "conectividad_ecologica", "conectividad ecologica": "conectividad_ecologica",
+    "aptitud_agroforestal": "aptitud_agroforestal", "aptitud agroforestal": "aptitud_agroforestal",
+    "aptitud agroforestal exploratoria": "aptitud_agroforestal",
+    "priorizacion_hidrica": "priorizacion_hidrica", "priorizacion para conservacion hidrica": "priorizacion_hidrica",
+    "conservacion hidrica": "priorizacion_hidrica",
+    "degradacion_vegetal": "degradacion_vegetal", "degradacion de cobertura vegetal": "degradacion_vegetal",
+    "degradacion vegetal": "degradacion_vegetal",
+    "presion_antropica": "presion_antropica", "presion antropica": "presion_antropica",
+    "presion antropica territorial": "presion_antropica"
+}
+
+def _normalise_objective(value):
+    """Acepta claves API y etiquetas visibles del selector, con/sin tildes."""
+    import unicodedata
+    raw = str(value or "").strip().lower()
+    normalized = unicodedata.normalize("NFKD", raw)
+    normalized = "".join(ch for ch in normalized if not unicodedata.combining(ch))
+    normalized = " ".join(normalized.replace("-", " ").replace("/", " ").split())
+    canonical = AMC_OBJECTIVE_ALIASES.get(raw) or AMC_OBJECTIVE_ALIASES.get(normalized)
+    if not canonical:
+        raise ValueError("Objetivo AMC no reconocido: " + (raw or "(vacío)") +
+                         ". Selecciona uno de los nueve objetivos disponibles.")
+    return canonical
+
+
 def _build_result(req):
+    req.objetivo = _normalise_objective(req.objetivo)
     if req.objetivo not in ("conservacion", "restauracion", "expansion_urbana", "riesgo_deforestacion", "conectividad_ecologica", "aptitud_agroforestal", "priorizacion_hidrica", "degradacion_vegetal", "presion_antropica"):
         raise ValueError("Objetivo AMC no reconocido.")
     if req.escala not in (30, 100, 250, 500, 1000):
