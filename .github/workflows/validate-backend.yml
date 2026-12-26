@@ -13,4 +13,4 @@ jobs:
         with:
           python-version: "3.11"
       - name: Compile backend
-        run: python -m py_compile main.py
+        run: python -m py_compile main.py amc_api.py

@@ -11,7 +11,9 @@ import ee
 import io
 import json
 import math
+import re
 import requests
+from concurrent.futures import ThreadPoolExecutor
 try:
     from reportlab.lib.pagesizes import A4
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as ReportImage
@@ -79,39 +81,56 @@ def _safe_layer(image, name):
     return image.rename(name).toFloat()
 
 def _sernanp_anp_collection(region):
-    """Consulta las cuatro capas oficiales publicadas por SERNANP para el AOI."""
+    """Consulta en paralelo y pagina las cuatro capas oficiales SERNANP del AOI."""
     bounds = region.bounds().coordinates().getInfo()[0]
     xs = [point[0] for point in bounds]
     ys = [point[1] for point in bounds]
     envelope = {"xmin": min(xs), "ymin": min(ys), "xmax": max(xs), "ymax": max(ys),
                 "spatialReference": {"wkid": 4326}}
     base = "https://geoservicios.sernanp.gob.pe/arcgis/rest/services/base_fisica/peru_sernanp_0102/MapServer"
-    features = []
-    for layer_id in (0, 1, 2, 3):
-        params = {"where": "1=1", "geometry": json.dumps(envelope),
-                  "geometryType": "esriGeometryEnvelope", "spatialRel": "esriSpatialRelIntersects",
-                  "outFields": "*", "returnGeometry": "true", "outSR": "4326",
-                  "resultRecordCount": 2000, "f": "geojson"}
-        response = requests.get(base + "/" + str(layer_id) + "/query", params=params, timeout=90)
-        response.raise_for_status()
-        payload = response.json()
-        if payload.get("error"):
-            raise RuntimeError("SERNANP devolvió un error al consultar sus polígonos oficiales.")
-        layer_features = payload.get("features") or []
-        for feature_number, feature in enumerate(layer_features):
-            geometry = feature.get("geometry")
-            if not geometry:
-                continue
-            # Earth Engine exige que system:index sea texto. Algunos servicios
-            # ArcGIS publican el id como número o lo omiten; reconstruimos cada
-            # entidad y asignamos un identificador estable y único por capa.
-            properties = dict(feature.get("properties") or {})
-            properties.pop("system:index", None)
-            stable_id = "sernanp_" + str(layer_id) + "_" + str(feature_number)
-            ee_feature = ee.Feature(ee.Geometry(geometry), properties).set("system:index", stable_id)
-            features.append(ee_feature)
-        if payload.get("exceededTransferLimit"):
-            raise RuntimeError("El AOI intersecta más de 2,000 polígonos ANP. Reduce el área o divide el análisis.")
+    page_size = 1000
+    max_features_per_layer = 10000
+
+    def fetch_layer(layer_id):
+        found = []
+        offset = 0
+        while True:
+            params = {"where": "1=1", "geometry": json.dumps(envelope),
+                      "geometryType": "esriGeometryEnvelope", "spatialRel": "esriSpatialRelIntersects",
+                      "outFields": "*", "returnGeometry": "true", "outSR": "4326",
+                      "resultRecordCount": page_size, "resultOffset": offset,
+                      "orderByFields": "OBJECTID ASC", "f": "geojson"}
+            try:
+                response = requests.get(base + "/" + str(layer_id) + "/query", params=params, timeout=45)
+                response.raise_for_status()
+                payload = response.json()
+            except requests.RequestException as exc:
+                raise RuntimeError("No se pudo consultar el servicio oficial SERNANP (capa " + str(layer_id) + "): " + str(exc)) from exc
+            if payload.get("error"):
+                raise RuntimeError("SERNANP devolvió un error en la capa " + str(layer_id) + ": " + str(payload["error"]))
+            layer_features = payload.get("features") or []
+            for feature_number, feature in enumerate(layer_features, start=offset):
+                geometry = feature.get("geometry")
+                if not geometry:
+                    continue
+                properties = dict(feature.get("properties") or {})
+                properties.pop("system:index", None)
+                stable_id = "sernanp_" + str(layer_id) + "_" + str(feature_number)
+                found.append(ee.Feature(ee.Geometry(geometry), properties).set("system:index", stable_id))
+            offset += len(layer_features)
+            if not payload.get("exceededTransferLimit") and len(layer_features) < page_size:
+                break
+            if offset >= max_features_per_layer:
+                raise RuntimeError("El AOI supera 10,000 polígonos en una capa SERNANP. Divide el área para evitar truncar las ANP.")
+            if not layer_features:
+                break
+        return found
+
+    # Las capas son independientes; consultarlas en paralelo reduce la espera
+    # y evita agotar el tiempo de la petición web en áreas grandes.
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        layer_results = list(executor.map(fetch_layer, (0, 1, 2, 3)))
+    features = [feature for layer_features in layer_results for feature in layer_features]
     if not features:
         return ee.FeatureCollection([])
     return ee.FeatureCollection(features)
@@ -278,14 +297,76 @@ def _criteria(region, year, objective, selected, analisis_base=None, scale=30):
         out["slope"] = _safe_layer(scaled, "pendiente")
     return out, primary_metadata
 
+def _geojson_to_ee_geometry(geojson):
+    """Convierte Geometry, Feature o FeatureCollection GeoJSON a una geometría EE."""
+    if not isinstance(geojson, dict):
+        raise ValueError("La geometría AMC debe ser un objeto GeoJSON.")
+    kind = geojson.get("type")
+    if kind == "Feature":
+        geometry = geojson.get("geometry")
+        if not isinstance(geometry, dict):
+            raise ValueError("La Feature GeoJSON no contiene geometría.")
+        return _geojson_to_ee_geometry(geometry)
+    if kind == "FeatureCollection":
+        raw_features = geojson.get("features") or []
+        if not raw_features:
+            raise ValueError("La FeatureCollection del área de estudio está vacía.")
+        ee_features = []
+        for position, feature in enumerate(raw_features):
+            geometry = (feature or {}).get("geometry")
+            if not geometry:
+                continue
+            properties = dict((feature or {}).get("properties") or {})
+            properties.pop("system:index", None)
+            ee_features.append(ee.Feature(ee.Geometry(geometry), properties).set("system:index", "aoi_" + str(position)))
+        if not ee_features:
+            raise ValueError("La FeatureCollection no contiene geometrías válidas.")
+        return ee.FeatureCollection(ee_features).geometry()
+    if kind not in ("Polygon", "MultiPolygon", "GeometryCollection", "MultiLineString", "LineString", "Point", "MultiPoint"):
+        raise ValueError("Tipo GeoJSON no compatible con AMC: " + str(kind))
+    return ee.Geometry(geojson)
+
+
+AMC_OBJECTIVE_ALIASES = {
+    "conservacion": "conservacion", "conservacion de ecosistemas": "conservacion",
+    "restauracion": "restauracion", "restauracion ecologica": "restauracion",
+    "expansion_urbana": "expansion_urbana", "aptitud_urbana": "expansion_urbana", "aptitud urbana": "expansion_urbana",
+    "aptitud para expansion urbana": "expansion_urbana", "aptitud para expansion urbana exploratoria": "expansion_urbana",
+    "riesgo_deforestacion": "riesgo_deforestacion", "riesgo presion de deforestacion": "riesgo_deforestacion",
+    "riesgo de deforestacion": "riesgo_deforestacion", "presion de deforestacion": "riesgo_deforestacion",
+    "conectividad_ecologica": "conectividad_ecologica", "conectividad ecologica": "conectividad_ecologica",
+    "aptitud_agroforestal": "aptitud_agroforestal", "aptitud agroforestal": "aptitud_agroforestal",
+    "aptitud agroforestal exploratoria": "aptitud_agroforestal",
+    "priorizacion_hidrica": "priorizacion_hidrica", "priorizacion para conservacion hidrica": "priorizacion_hidrica",
+    "conservacion hidrica": "priorizacion_hidrica",
+    "degradacion_vegetal": "degradacion_vegetal", "degradacion de cobertura vegetal": "degradacion_vegetal",
+    "degradacion vegetal": "degradacion_vegetal",
+    "presion_antropica": "presion_antropica", "presion antropica": "presion_antropica",
+    "presion antropica territorial": "presion_antropica"
+}
+
+def _normalise_objective(value):
+    """Acepta claves API y etiquetas visibles del selector, con/sin tildes."""
+    import unicodedata
+    raw = str(value or "").strip().lower()
+    normalized = unicodedata.normalize("NFKD", raw)
+    normalized = "".join(ch for ch in normalized if not unicodedata.combining(ch))
+    normalized = re.sub(r"[^a-z0-9_ ]+", " ", normalized.replace("-", " ").replace("/", " "))
+    normalized = " ".join(normalized.split())
+    canonical = AMC_OBJECTIVE_ALIASES.get(raw) or AMC_OBJECTIVE_ALIASES.get(normalized)
+    if not canonical:
+        raise ValueError("Objetivo AMC no reconocido: " + (raw or "(vacío)") +
+                         ". Selecciona uno de los nueve objetivos disponibles.")
+    return canonical
+
+
 def _build_result(req):
+    req.objetivo = _normalise_objective(req.objetivo)
     if req.objetivo not in ("conservacion", "restauracion", "expansion_urbana", "riesgo_deforestacion", "conectividad_ecologica", "aptitud_agroforestal", "priorizacion_hidrica", "degradacion_vegetal", "presion_antropica"):
         raise ValueError("Objetivo AMC no reconocido.")
-    if not isinstance(req.geometria, dict) or req.geometria.get("type") not in ("Polygon", "MultiPolygon", "GeometryCollection"):
-        raise ValueError("La geometría AMC debe ser Polygon o MultiPolygon GeoJSON consultado en el geovisor.")
     if req.escala not in (30, 100, 250, 500, 1000):
         raise ValueError("La escala AMC debe ser 30, 100, 250, 500 o 1000 metros.")
-    region = ee.Geometry(req.geometria)
+    region = _geojson_to_ee_geometry(req.geometria)
     selected = list(req.capas)
     weights = _normalise_weights(req.pesos, selected)
     layers, primary_metadata = _criteria(region, req.anio, req.objetivo, selected, req.analisis_base, req.escala)
