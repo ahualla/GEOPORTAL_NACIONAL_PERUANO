@@ -12,6 +12,7 @@ import io
 import json
 import math
 import requests
+from concurrent.futures import ThreadPoolExecutor
 try:
     from reportlab.lib.pagesizes import A4
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as ReportImage
@@ -79,17 +80,18 @@ def _safe_layer(image, name):
     return image.rename(name).toFloat()
 
 def _sernanp_anp_collection(region):
-    """Consulta las cuatro capas oficiales publicadas por SERNANP para el AOI."""
+    """Consulta en paralelo y pagina las cuatro capas oficiales SERNANP del AOI."""
     bounds = region.bounds().coordinates().getInfo()[0]
     xs = [point[0] for point in bounds]
     ys = [point[1] for point in bounds]
     envelope = {"xmin": min(xs), "ymin": min(ys), "xmax": max(xs), "ymax": max(ys),
                 "spatialReference": {"wkid": 4326}}
     base = "https://geoservicios.sernanp.gob.pe/arcgis/rest/services/base_fisica/peru_sernanp_0102/MapServer"
-    features = []
     page_size = 1000
     max_features_per_layer = 10000
-    for layer_id in (0, 1, 2, 3):
+
+    def fetch_layer(layer_id):
+        found = []
         offset = 0
         while True:
             params = {"where": "1=1", "geometry": json.dumps(envelope),
@@ -98,7 +100,7 @@ def _sernanp_anp_collection(region):
                       "resultRecordCount": page_size, "resultOffset": offset,
                       "orderByFields": "OBJECTID ASC", "f": "geojson"}
             try:
-                response = requests.get(base + "/" + str(layer_id) + "/query", params=params, timeout=90)
+                response = requests.get(base + "/" + str(layer_id) + "/query", params=params, timeout=45)
                 response.raise_for_status()
                 payload = response.json()
             except requests.RequestException as exc:
@@ -110,12 +112,10 @@ def _sernanp_anp_collection(region):
                 geometry = feature.get("geometry")
                 if not geometry:
                     continue
-                # Reconstruir propiedades evita system:index numérico/inválido.
                 properties = dict(feature.get("properties") or {})
                 properties.pop("system:index", None)
                 stable_id = "sernanp_" + str(layer_id) + "_" + str(feature_number)
-                ee_feature = ee.Feature(ee.Geometry(geometry), properties).set("system:index", stable_id)
-                features.append(ee_feature)
+                found.append(ee.Feature(ee.Geometry(geometry), properties).set("system:index", stable_id))
             offset += len(layer_features)
             if not payload.get("exceededTransferLimit") and len(layer_features) < page_size:
                 break
@@ -123,6 +123,13 @@ def _sernanp_anp_collection(region):
                 raise RuntimeError("El AOI supera 10,000 polígonos en una capa SERNANP. Divide el área para evitar truncar las ANP.")
             if not layer_features:
                 break
+        return found
+
+    # Las capas son independientes; consultarlas en paralelo reduce la espera
+    # y evita agotar el tiempo de la petición web en áreas grandes.
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        layer_results = list(executor.map(fetch_layer, (0, 1, 2, 3)))
+    features = [feature for layer_features in layer_results for feature in layer_features]
     if not features:
         return ee.FeatureCollection([])
     return ee.FeatureCollection(features)
