@@ -174,11 +174,9 @@ def _primary_index_layer(region, base, scale):
 
     from main import obtener_imagen_por_año, calcular_todos_los_indices
     annual_images = []
-    scene_counts = []
+    query_region = region.simplify(maxError=120)
     for sample_year in years:
-        source = obtener_imagen_por_año(sample_year, region, sensor, cloud)
-        scene_count = source.get("scene_count")
-        scene_counts.append(ee.Number(scene_count).getInfo() if scene_count is not None else None)
+        source = obtener_imagen_por_año(sample_year, query_region, sensor, cloud)
         index_image = calcular_todos_los_indices(source, index, sample_year, sensor)
         annual_images.append(index_image.rename("primary_index").toFloat())
 
@@ -188,12 +186,13 @@ def _primary_index_layer(region, base, scale):
         "Landsat": 30, "Landsat 5": 30, "Landsat 7": 30, "Landsat 8": 30, "Landsat 9": 30,
         "Sentinel": 20, "Sentinel 1": 10, "Sentinel 2": 20, "Sentinel 3": 300
     }.get(sensor, 30)
-    stats_scale = max(native_scale, min(int(scale or native_scale), 1000))
+    stats_scale = max(native_scale, min(max(int(scale or native_scale), 90), 1000))
+    stats_region = region.simplify(maxError=120)
     stats = composite.reduceRegion(
         reducer=ee.Reducer.percentile([5, 95]).combine(
             reducer2=ee.Reducer.minMax(), sharedInputs=True
         ).combine(reducer2=ee.Reducer.count(), sharedInputs=True),
-        geometry=region, scale=stats_scale, maxPixels=1e13,
+        geometry=stats_region, scale=stats_scale, maxPixels=1e13,
         bestEffort=True, tileScale=8
     ).getInfo() or {}
 
@@ -230,7 +229,6 @@ def _primary_index_layer(region, base, scale):
                 "percentil_5": float(min_value), "percentil_95": float(max_value),
                 "metodo": "Capa constante: normalización neutral 0.5; sin variabilidad espacial.",
                 "pixeles_validos": valid_count, "escala_estadistica_m": stats_scale,
-                "escenas_por_anio": scene_counts,
                 "advertencia": "El índice tiene datos válidos, pero no presenta variación espacial dentro del AOI."
             }
             return _safe_layer(neutral, "criterio_primario"), metadata
@@ -248,7 +246,6 @@ def _primary_index_layer(region, base, scale):
         "percentil_5": low, "percentil_95": high,
         "metodo": method + "; composición anual mediana normalizada dentro del AOI.",
         "pixeles_validos": valid_count, "escala_estadistica_m": stats_scale,
-        "escenas_por_anio": scene_counts,
         "advertencia": None if method == "P5–P95" else "Se utilizó un rango alternativo porque P5–P95 no ofreció contraste suficiente."
     }
     return _safe_layer(normalized, "criterio_primario"), metadata
