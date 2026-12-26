@@ -180,7 +180,7 @@ def obtener_imagen_por_año(año, region_ee, satelite="auto", cloud_max=80):
         comp=col.map(mask_landsat).median()
         sr=comp.select(bands[:5],names[:5]).multiply(0.0000275).add(-0.2)
         thermal=comp.select(bands[5]).multiply(0.00341802).add(149.0).subtract(273.15).rename("THERMAL")
-        cloud=float(col.aggregate_mean("CLOUD_COVER").getInfo() or -1)
+        cloud=-1  # Se evita una agregación remota costosa; la nubosidad se controla con QA_PIXEL.
         return sr.addBands(thermal).addBands(ee.Image.constant(0).rename("RED_EDGE")).set({"scene_count":count,"sensor":satelite,"scale_m":30,"cloud_mean":cloud,"cloud_filter_fallback":cloud_fallback})
     if sensor=="sentinel 2":
         col_base=ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED").filterDate(start,end).filterBounds(region_ee)
@@ -198,7 +198,7 @@ def obtener_imagen_por_año(año, region_ee, satelite="auto", cloud_max=80):
             mask=scl.neq(3).And(scl.neq(8)).And(scl.neq(9)).And(scl.neq(10)).And(scl.neq(11)).And(scl.neq(0)).And(scl.neq(1))
             return img.updateMask(mask)
         comp=col.map(prep).median()
-        cloud=float(col.aggregate_mean("CLOUDY_PIXEL_PERCENTAGE").getInfo() or -1)
+        cloud=-1  # Se evita una agregación remota adicional; la máscara SCL controla nubes por píxel.
         return comp.select(["B2","B3","B4","B5","B8","B11"],["BLUE","GREEN","RED","RED_EDGE","NIR","SWIR"]).multiply(0.0001).addBands(ee.Image.constant(0).rename("THERMAL")).set({"scene_count":count,"sensor":satelite,"scale_m":20,"cloud_mean":cloud,"cloud_filter_fallback":cloud_fallback})
     if sensor=="sentinel 1":
         col=ee.ImageCollection("COPERNICUS/S1_GRD").filterDate(start,end).filterBounds(region_ee).filter(ee.Filter.eq("instrumentMode","IW")).filter(ee.Filter.listContains("transmitterReceiverPolarisation","VV")).filter(ee.Filter.listContains("transmitterReceiverPolarisation","VH"))
