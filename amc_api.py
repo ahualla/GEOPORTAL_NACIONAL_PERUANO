@@ -140,7 +140,7 @@ def _sernanp_anp_collection(region):
 
 
 def _primary_index_layer(region, base, scale):
-    """Construye el criterio primario con el mismo motor espectral/radar del geovisor."""
+    """Construye el criterio primario y normaliza robustamente AOI pequeños y extensos."""
     if not isinstance(base, dict):
         raise ValueError("El criterio primario requiere el contexto del análisis principal.")
     sensor = str(base.get("sensor") or "").strip()
@@ -149,7 +149,9 @@ def _primary_index_layer(region, base, scale):
         start, end = int(base.get("anio_inicio")), int(base.get("anio_final"))
     except (TypeError, ValueError):
         raise ValueError("El periodo del análisis primario no es válido.")
-    if sensor not in ("Landsat", "Landsat 5", "Landsat 7", "Landsat 8", "Landsat 9", "Sentinel", "Sentinel 1", "Sentinel 2", "Sentinel 3"):
+    supported = ("Landsat", "Landsat 5", "Landsat 7", "Landsat 8", "Landsat 9",
+                 "Sentinel", "Sentinel 1", "Sentinel 2", "Sentinel 3")
+    if sensor not in supported:
         raise ValueError("El sensor primario no es compatible con el AMC.")
     if start > end:
         raise ValueError("El año inicial del análisis primario no puede superar al final.")
@@ -160,7 +162,8 @@ def _primary_index_layer(region, base, scale):
         raise ValueError("La orientación del criterio primario debe ser alto o bajo.")
     cloud = base.get("nubosidad_max")
     cloud = 80 if cloud is None else int(cloud)
-    # Hasta cinco años equidistantes para representar el periodo sin lanzar decenas de consultas.
+    if not 0 <= cloud <= 100:
+        raise ValueError("La nubosidad máxima debe estar entre 0 y 100.")
     if start == end:
         years = [start]
     else:
@@ -168,24 +171,72 @@ def _primary_index_layer(region, base, scale):
         years = list(range(start, end + 1, step))
         if years[-1] != end:
             years.append(end)
-    # Importación en tiempo de ejecución: main.py ya terminó de registrar el router.
+
     from main import obtener_imagen_por_año, calcular_todos_los_indices
     annual_images = []
+    query_region = region.simplify(maxError=120)
     for sample_year in years:
-        source = obtener_imagen_por_año(sample_year, region, sensor, cloud)
+        source = obtener_imagen_por_año(sample_year, query_region, sensor, cloud)
         index_image = calcular_todos_los_indices(source, index, sample_year, sensor)
         annual_images.append(index_image.rename("primary_index").toFloat())
-    composite = ee.ImageCollection.fromImages(annual_images).median().clip(region)
-    pcts = composite.reduceRegion(
-        reducer=ee.Reducer.percentile([5, 95]), geometry=region, scale=scale,
-        maxPixels=1e9, bestEffort=True, tileScale=4
+
+    composite = ee.ImageCollection.fromImages(annual_images).median().rename("primary_index").clip(region)
+    # Escala estadística coherente con la resolución nominal del sensor.
+    native_scale = {
+        "Landsat": 30, "Landsat 5": 30, "Landsat 7": 30, "Landsat 8": 30, "Landsat 9": 30,
+        "Sentinel": 20, "Sentinel 1": 10, "Sentinel 2": 20, "Sentinel 3": 300
+    }.get(sensor, 30)
+    stats_scale = max(native_scale, min(max(int(scale or native_scale), 90), 1000))
+    stats_region = region.simplify(maxError=120)
+    stats = composite.reduceRegion(
+        reducer=ee.Reducer.percentile([5, 95]).combine(
+            reducer2=ee.Reducer.minMax(), sharedInputs=True
+        ).combine(reducer2=ee.Reducer.count(), sharedInputs=True),
+        geometry=stats_region, scale=stats_scale, maxPixels=1e13,
+        bestEffort=True, tileScale=8
     ).getInfo() or {}
-    low, high = pcts.get("primary_index_p5"), pcts.get("primary_index_p95")
-    if low is None or high is None:
-        raise ValueError("El índice primario no tiene píxeles válidos en el área seleccionada.")
-    low, high = float(low), float(high)
-    if not math.isfinite(low) or not math.isfinite(high) or high <= low:
-        raise ValueError("El índice primario no presenta un rango válido para normalizar P5–P95.")
+
+    low = stats.get("primary_index_p5")
+    high = stats.get("primary_index_p95")
+    min_value = stats.get("primary_index_min")
+    max_value = stats.get("primary_index_max")
+    valid_count = int(stats.get("primary_index_count") or 0)
+    if valid_count <= 0 or min_value is None or max_value is None:
+        raise ValueError(
+            "No hay píxeles válidos del índice " + index + " en el área seleccionada. "
+            "Comprueba cobertura del sensor, fechas y geometría."
+        )
+    min_value, max_value = float(min_value), float(max_value)
+    if not all(math.isfinite(v) for v in (min_value, max_value)):
+        raise ValueError("Las estadísticas del índice contienen valores no finitos; revisa sensor y periodo.")
+
+    method = "P5–P95"
+    # Si los percentiles se degeneran por tamaño/heterogeneidad/muestreo,
+    # recurrir al rango observado real, nunca a valores inventados.
+    if low is None or high is None or not math.isfinite(float(low)) or not math.isfinite(float(high)) or float(high) <= float(low):
+        if max_value > min_value:
+            low, high = min_value, max_value
+            method = "mínimo–máximo observado (respaldo por percentiles degenerados)"
+        else:
+            # Una capa constante sí contiene datos, pero no tiene contraste espacial.
+            # Se representa neutralmente y se advierte; no se fabrica variabilidad.
+            neutral = ee.Image.constant(0.5).rename("criterio_primario").clip(region)
+            if direction == "bajo":
+                neutral = ee.Image.constant(1).subtract(neutral)
+            metadata = {
+                "sensor": sensor, "indice": index, "anio_inicio": start, "anio_final": end,
+                "anios_muestreados": years, "orientacion": direction,
+                "percentil_5": float(min_value), "percentil_95": float(max_value),
+                "metodo": "Capa constante: normalización neutral 0.5; sin variabilidad espacial.",
+                "pixeles_validos": valid_count, "escala_estadistica_m": stats_scale,
+                "advertencia": "El índice tiene datos válidos, pero no presenta variación espacial dentro del AOI."
+            }
+            return _safe_layer(neutral, "criterio_primario"), metadata
+    else:
+        low, high = float(low), float(high)
+        if not math.isfinite(low) or not math.isfinite(high) or high <= low:
+            low, high = min_value, max_value
+            method = "mínimo–máximo observado (respaldo)"
     normalized = composite.subtract(low).divide(high - low).clamp(0, 1)
     if direction == "bajo":
         normalized = ee.Image.constant(1).subtract(normalized)
@@ -193,7 +244,9 @@ def _primary_index_layer(region, base, scale):
         "sensor": sensor, "indice": index, "anio_inicio": start, "anio_final": end,
         "anios_muestreados": years, "orientacion": direction,
         "percentil_5": low, "percentil_95": high,
-        "metodo": "Mediana de composiciones anuales muestreadas; normalización P5–P95 dentro del AOI."
+        "metodo": method + "; composición anual mediana normalizada dentro del AOI.",
+        "pixeles_validos": valid_count, "escala_estadistica_m": stats_scale,
+        "advertencia": None if method == "P5–P95" else "Se utilizó un rango alternativo porque P5–P95 no ofreció contraste suficiente."
     }
     return _safe_layer(normalized, "criterio_primario"), metadata
 

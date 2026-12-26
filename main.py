@@ -180,7 +180,7 @@ def obtener_imagen_por_año(año, region_ee, satelite="auto", cloud_max=80):
         comp=col.map(mask_landsat).median()
         sr=comp.select(bands[:5],names[:5]).multiply(0.0000275).add(-0.2)
         thermal=comp.select(bands[5]).multiply(0.00341802).add(149.0).subtract(273.15).rename("THERMAL")
-        cloud=float(col.aggregate_mean("CLOUD_COVER").getInfo() or -1)
+        cloud=-1  # Se evita una agregación remota costosa; la nubosidad se controla con QA_PIXEL.
         return sr.addBands(thermal).addBands(ee.Image.constant(0).rename("RED_EDGE")).set({"scene_count":count,"sensor":satelite,"scale_m":30,"cloud_mean":cloud,"cloud_filter_fallback":cloud_fallback})
     if sensor=="sentinel 2":
         col_base=ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED").filterDate(start,end).filterBounds(region_ee)
@@ -198,7 +198,7 @@ def obtener_imagen_por_año(año, region_ee, satelite="auto", cloud_max=80):
             mask=scl.neq(3).And(scl.neq(8)).And(scl.neq(9)).And(scl.neq(10)).And(scl.neq(11)).And(scl.neq(0)).And(scl.neq(1))
             return img.updateMask(mask)
         comp=col.map(prep).median()
-        cloud=float(col.aggregate_mean("CLOUDY_PIXEL_PERCENTAGE").getInfo() or -1)
+        cloud=-1  # Se evita una agregación remota adicional; la máscara SCL controla nubes por píxel.
         return comp.select(["B2","B3","B4","B5","B8","B11"],["BLUE","GREEN","RED","RED_EDGE","NIR","SWIR"]).multiply(0.0001).addBands(ee.Image.constant(0).rename("THERMAL")).set({"scene_count":count,"sensor":satelite,"scale_m":20,"cloud_mean":cloud,"cloud_filter_fallback":cloud_fallback})
     if sensor=="sentinel 1":
         col=ee.ImageCollection("COPERNICUS/S1_GRD").filterDate(start,end).filterBounds(region_ee).filter(ee.Filter.eq("instrumentMode","IW")).filter(ee.Filter.listContains("transmitterReceiverPolarisation","VV")).filter(ee.Filter.listContains("transmitterReceiverPolarisation","VH"))
@@ -222,7 +222,7 @@ def obtener_imagen_por_año(año, region_ee, satelite="auto", cloud_max=80):
 
 def calcular_todos_los_indices(image, indice_nombre, año, sensor_override=None):
     ind=indice_nombre.upper()
-    sensor=str(image.get("sensor").getInfo() or sensor_override or "").lower()
+    sensor=str(sensor_override or "").strip().lower() or str(image.get("sensor").getInfo() or "").lower()
     if sensor=="sentinel 1":
         vv=image.select("VV"); vh=image.select("VH")
         if ind=="VV": return vv.log10().multiply(10).rename("VV")
@@ -650,7 +650,7 @@ def comparar_indice_zona(datos: ConsultaMapa):
 
 @app.post("/serie-temporal-zona")
 def serie_temporal_zona(datos: ConsultaMapa):
-    """Calcula una serie anual real; limita a 20 fechas equiespaciadas para evitar sobrecarga."""
+    """Serie anual con escala estadística optimizada para AOI extensos; máximo 20 fechas."""
     try:
         anio_ini = int(datos.anio)
         anio_fin = int(datos.geometria.get("_anio_final", anio_ini))
@@ -667,9 +667,16 @@ def serie_temporal_zona(datos: ConsultaMapa):
             try:
                 base = obtener_imagen_por_año(year, region, datos.satelite, datos.nubosidad_max)
                 idx = calcular_todos_los_indices(base, datos.indice, year, datos.satelite).rename("indice").clip(region)
+                # Estadística temporal optimizada para AOI extensos: simplifica
+                # el límite y usa escala representativa para evitar timeouts de GEE.
+                nominal_scale = {"landsat 5": 30, "landsat 7": 30, "landsat 8": 30,
+                                 "landsat 9": 30, "sentinel 1": 10, "sentinel 2": 20,
+                                 "sentinel 3": 300}.get(str(datos.satelite or "").lower(), 30)
+                stats_scale = max(nominal_scale, 90)
+                stats_region = region.simplify(maxError=120)
                 st = idx.reduceRegion(
-                    reducer=ee.Reducer.mean(), geometry=region,
-                    scale=int(base.get('scale_m').getInfo() or 30), maxPixels=1e9, bestEffort=True
+                    reducer=ee.Reducer.mean(), geometry=stats_region,
+                    scale=stats_scale, maxPixels=1e13, bestEffort=True, tileScale=8
                 ).getInfo() or {}
                 value = st.get("indice")
                 if value is not None:
