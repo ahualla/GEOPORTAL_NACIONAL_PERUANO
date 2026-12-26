@@ -222,7 +222,7 @@ def obtener_imagen_por_año(año, region_ee, satelite="auto", cloud_max=80):
 
 def calcular_todos_los_indices(image, indice_nombre, año, sensor_override=None):
     ind=indice_nombre.upper()
-    sensor=str(image.get("sensor").getInfo() or sensor_override or "").lower()
+    sensor=str(sensor_override or "").strip().lower() or str(image.get("sensor").getInfo() or "").lower()
     if sensor=="sentinel 1":
         vv=image.select("VV"); vh=image.select("VH")
         if ind=="VV": return vv.log10().multiply(10).rename("VV")
@@ -650,7 +650,7 @@ def comparar_indice_zona(datos: ConsultaMapa):
 
 @app.post("/serie-temporal-zona")
 def serie_temporal_zona(datos: ConsultaMapa):
-    """Calcula una serie anual real; limita a 20 fechas equiespaciadas para evitar sobrecarga."""
+    """Serie anual con escala estadística optimizada para AOI extensos; máximo 20 fechas."""
     try:
         anio_ini = int(datos.anio)
         anio_fin = int(datos.geometria.get("_anio_final", anio_ini))
@@ -667,9 +667,16 @@ def serie_temporal_zona(datos: ConsultaMapa):
             try:
                 base = obtener_imagen_por_año(year, region, datos.satelite, datos.nubosidad_max)
                 idx = calcular_todos_los_indices(base, datos.indice, year, datos.satelite).rename("indice").clip(region)
+                # Estadística temporal optimizada para AOI extensos: simplifica
+                # el límite y usa escala representativa para evitar timeouts de GEE.
+                nominal_scale = {"landsat 5": 30, "landsat 7": 30, "landsat 8": 30,
+                                 "landsat 9": 30, "sentinel 1": 10, "sentinel 2": 20,
+                                 "sentinel 3": 300}.get(str(datos.satelite or "").lower(), 30)
+                stats_scale = max(nominal_scale, 90)
+                stats_region = region.simplify(maxError=120)
                 st = idx.reduceRegion(
-                    reducer=ee.Reducer.mean(), geometry=region,
-                    scale=int(base.get('scale_m').getInfo() or 30), maxPixels=1e9, bestEffort=True
+                    reducer=ee.Reducer.mean(), geometry=stats_region,
+                    scale=stats_scale, maxPixels=1e13, bestEffort=True, tileScale=8
                 ).getInfo() or {}
                 value = st.get("indice")
                 if value is not None:
