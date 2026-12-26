@@ -149,7 +149,7 @@ def _primary_index_layer(region, base, scale):
         start, end = int(base.get("anio_inicio")), int(base.get("anio_final"))
     except (TypeError, ValueError):
         raise ValueError("El periodo del análisis primario no es válido.")
-    if sensor not in ("Landsat", "Landsat 5", "Landsat 7", "Landsat 8", "Landsat 9", "Sentinel", "Sentinel 1"):
+    if sensor not in ("Landsat", "Landsat 5", "Landsat 7", "Landsat 8", "Landsat 9", "Sentinel", "Sentinel 1", "Sentinel 2", "Sentinel 3"):
         raise ValueError("El sensor primario no es compatible con el AMC.")
     if start > end:
         raise ValueError("El año inicial del análisis primario no puede superar al final.")
