@@ -351,7 +351,8 @@ def _normalise_objective(value):
     raw = str(value or "").strip().lower()
     normalized = unicodedata.normalize("NFKD", raw)
     normalized = "".join(ch for ch in normalized if not unicodedata.combining(ch))
-    normalized = re.sub(r"[^a-z0-9_ ]+", " ", normalized.replace("-", " ").replace("/", " "))\n    normalized = " ".join(normalized.split())
+    normalized = re.sub(r"[^a-z0-9_ ]+", " ", normalized.replace("-", " ").replace("/", " "))
+    normalized = " ".join(normalized.split())
     canonical = AMC_OBJECTIVE_ALIASES.get(raw) or AMC_OBJECTIVE_ALIASES.get(normalized)
     if not canonical:
         raise ValueError("Objetivo AMC no reconocido: " + (raw or "(vacío)") +
