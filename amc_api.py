@@ -457,7 +457,20 @@ def _build_result(req):
     region = _geojson_to_ee_geometry(req.geometria)
     selected = list(req.capas)
     weights = _normalise_weights(req.pesos, selected)
-    layers, primary_metadata = _criteria(region, req.anio, req.objetivo, selected, req.analisis_base, req.escala)
+    # Ajuste automático de escala para AOI extensos (provincias/departamentos).
+    # Evita agotar maxPixels/tiempo sin fingir una resolución mayor a la real.
+    area_m2 = float(region.area(maxError=1000).getInfo() or 0)
+    if not math.isfinite(area_m2) or area_m2 <= 0:
+        raise ValueError("La geometría seleccionada no tiene superficie válida. Revisa el límite territorial.")
+    requested_scale = int(req.escala)
+    target_pixels = 1200000
+    estimated_scale = math.sqrt(area_m2 / target_pixels)
+    candidates = (30, 100, 250, 500, 1000)
+    scale = requested_scale
+    if estimated_scale > requested_scale:
+        scale = next((candidate for candidate in candidates if candidate >= estimated_scale), 1000)
+        scale = max(requested_scale, scale)
+    layers, primary_metadata = _criteria(region, req.anio, req.objetivo, selected, req.analisis_base, scale)
     if set(layers) != set(selected):
         missing = sorted(set(selected) - set(layers))
         raise RuntimeError("No se pudieron construir todos los criterios: " + ", ".join(missing))
@@ -477,9 +490,9 @@ def _build_result(req):
     for key, image in layers.items():
         tiles[key] = image.getMapId({"min": 0, "max": 1, "palette": ["#b91c1c", "#facc15", "#15803d"]})["tile_fetcher"].url_format
     stats = score.reduceRegion(reducer=ee.Reducer.mean().combine(ee.Reducer.stdDev(), "", True).combine(ee.Reducer.minMax(), "", True),
-                               geometry=region, scale=req.escala, maxPixels=1e9, bestEffort=True).getInfo() or {}
+                               geometry=region, scale=scale, maxPixels=1e13, bestEffort=True).getInfo() or {}
     area = ee.Image.pixelArea().divide(1e6).rename("km2").updateMask(score.mask()).reduceRegion(
-        reducer=ee.Reducer.sum(), geometry=region, scale=req.escala, maxPixels=1e9, bestEffort=True).getInfo() or {}
+        reducer=ee.Reducer.sum(), geometry=region, scale=scale, maxPixels=1e13, bestEffort=True).getInfo() or {}
     valid_km2 = float(area.get("km2") or 0)
     criterion_stack = ee.Image.cat([image.rename(key) for key, image in layers.items()])
     criterion_reducer = (ee.Reducer.mean()
@@ -487,8 +500,8 @@ def _build_result(req):
         .combine(ee.Reducer.minMax(), "", True)
         .combine(ee.Reducer.count(), "", True))
     criterion_result = criterion_stack.reduceRegion(
-        reducer=criterion_reducer, geometry=region, scale=req.escala,
-        maxPixels=1e9, bestEffort=True, tileScale=4
+        reducer=criterion_reducer, geometry=region, scale=scale,
+        maxPixels=1e13, bestEffort=True, tileScale=8
     ).getInfo() or {}
     criterion_coverage = {}
     criterion_diagnostics = {}
@@ -506,24 +519,24 @@ def _build_result(req):
             "contribucion_media_ponderada": float(mean_value) * weights[key] if mean_value is not None else None
         }
     score_count_result = score.reduceRegion(
-        reducer=ee.Reducer.count(), geometry=region, scale=req.escala,
-        maxPixels=1e9, bestEffort=True, tileScale=4
+        reducer=ee.Reducer.count(), geometry=region, scale=scale,
+        maxPixels=1e13, bestEffort=True, tileScale=8
     ).getInfo() or {}
     score_count = int(score_count_result.get("indice_multicriterio") or 0)
     aoi_count_result = ee.Image.constant(1).rename("aoi_pixel").clip(region).reduceRegion(
-        reducer=ee.Reducer.count(), geometry=region, scale=req.escala,
-        maxPixels=1e9, bestEffort=True, tileScale=4
+        reducer=ee.Reducer.count(), geometry=region, scale=scale,
+        maxPixels=1e13, bestEffort=True, tileScale=8
     ).getInfo() or {}
     aoi_pixel_count = int(aoi_count_result.get("aoi_pixel") or 0)
     grouped = ee.Image.pixelArea().divide(1e6).rename("area_km2").addBands(classes.rename("class_id")).reduceRegion(
         reducer=ee.Reducer.sum().group(groupField=1, groupName="class_id"),
-        geometry=region, scale=req.escala, maxPixels=1e9, bestEffort=True).getInfo() or {}
+        geometry=region, scale=scale, maxPixels=1e13, bestEffort=True).getInfo() or {}
     class_areas = grouped.get("groups", [])
     return {"region": region, "score": score, "stack": stack, "tiles": tiles, "map_url": vis,
             "class_url": class_vis, "stats": stats, "valid_km2": valid_km2, "weights": weights,
             "class_areas": class_areas, "layers": layers,
             "criterion_coverage": criterion_coverage, "criterion_diagnostics": criterion_diagnostics, "score_count": score_count, "aoi_pixel_count": aoi_pixel_count,
-            "primary_metadata": primary_metadata}
+            "primary_metadata": primary_metadata, "effective_scale": scale, "requested_scale": requested_scale, "area_km2_total": area_m2 / 1e6}
 
 @router.post("/amc/analizar")
 def analizar_amc(req: AMCRequest):
@@ -531,6 +544,9 @@ def analizar_amc(req: AMCRequest):
         result = _build_result(req)
         stats = result["stats"]
         return {"status": "success", "objetivo": req.objetivo, "anio": req.anio,
+                "escala_solicitada_m": result["requested_scale"],
+                "escala_efectiva_m": result["effective_scale"],
+                "area_total_aoi_km2": result["area_km2_total"],
                 "indice_tile_url": result["map_url"], "clases_tile_url": result["class_url"],
                 "criterios_tile_urls": result["tiles"], "pesos_normalizados": result["weights"],
                 "estadisticas": {"media": stats.get("indice_multicriterio_mean"),
