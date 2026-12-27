@@ -579,7 +579,7 @@ def descargar_amc_geotiff(req: AMCRequest):
         result = _build_result(req)
         region = result["region"]
         url = result["stack"].getDownloadURL({"name": "GEOVISOR_PERU_AMC_" + req.objetivo,
-            "scale": req.escala, "region": region, "format": "GEO_TIFF", "filePerBand": False})
+            "scale": result["effective_scale"], "region": region, "format": "GEO_TIFF", "filePerBand": False})
         response = requests.get(url, timeout=180)
         response.raise_for_status()
         if response.content[:2] not in (b"II", b"MM"):
