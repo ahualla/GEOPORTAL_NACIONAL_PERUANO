@@ -463,7 +463,7 @@ def _build_result(req):
     if not math.isfinite(area_m2) or area_m2 <= 0:
         raise ValueError("La geometría seleccionada no tiene superficie válida. Revisa el límite territorial.")
     requested_scale = int(req.escala)
-    target_pixels = 1200000
+    target_pixels = 300000
     estimated_scale = math.sqrt(area_m2 / target_pixels)
     candidates = (30, 100, 250, 500, 1000)
     scale = requested_scale
@@ -489,20 +489,25 @@ def _build_result(req):
     tiles = {}
     for key, image in layers.items():
         tiles[key] = image.getMapId({"min": 0, "max": 1, "palette": ["#b91c1c", "#facc15", "#15803d"]})["tile_fetcher"].url_format
-    stats = score.reduceRegion(reducer=ee.Reducer.mean().combine(ee.Reducer.stdDev(), "", True).combine(ee.Reducer.minMax(), "", True),
-                               geometry=region, scale=scale, maxPixels=1e13, bestEffort=True).getInfo() or {}
-    area = ee.Image.pixelArea().divide(1e6).rename("km2").updateMask(score.mask()).reduceRegion(
-        reducer=ee.Reducer.sum(), geometry=region, scale=scale, maxPixels=1e13, bestEffort=True).getInfo() or {}
-    valid_km2 = float(area.get("km2") or 0)
+    # Consolidar estadísticas y cobertura en una sola consulta EE reduceRegion.
+    # Antes se ejecutaban varias consultas independientes sobre el mismo AOI,
+    # aumentando latencia y probabilidad de timeout en áreas extensas.
     criterion_stack = ee.Image.cat([image.rename(key) for key, image in layers.items()])
-    criterion_reducer = (ee.Reducer.mean()
+    valid_area = ee.Image.pixelArea().divide(1e6).rename("valid_area_km2").updateMask(score.mask())
+    aoi_mask = ee.Image.constant(1).rename("aoi_pixel").clip(region)
+    quality_stack = ee.Image.cat([score, criterion_stack, valid_area, aoi_mask])
+    quality_reducer = (ee.Reducer.mean()
         .combine(ee.Reducer.stdDev(), "", True)
         .combine(ee.Reducer.minMax(), "", True)
-        .combine(ee.Reducer.count(), "", True))
-    criterion_result = criterion_stack.reduceRegion(
-        reducer=criterion_reducer, geometry=region, scale=scale,
+        .combine(ee.Reducer.count(), "", True)
+        .combine(ee.Reducer.sum(), "", True))
+    quality_result = quality_stack.reduceRegion(
+        reducer=quality_reducer, geometry=region, scale=scale,
         maxPixels=1e13, bestEffort=True, tileScale=8
     ).getInfo() or {}
+    stats = quality_result
+    valid_km2 = float(quality_result.get("valid_area_km2_sum") or 0)
+    criterion_result = quality_result
     criterion_coverage = {}
     criterion_diagnostics = {}
     for key in layers:
@@ -518,16 +523,8 @@ def _build_result(req):
             "peso_normalizado": weights[key],
             "contribucion_media_ponderada": float(mean_value) * weights[key] if mean_value is not None else None
         }
-    score_count_result = score.reduceRegion(
-        reducer=ee.Reducer.count(), geometry=region, scale=scale,
-        maxPixels=1e13, bestEffort=True, tileScale=8
-    ).getInfo() or {}
-    score_count = int(score_count_result.get("indice_multicriterio") or 0)
-    aoi_count_result = ee.Image.constant(1).rename("aoi_pixel").clip(region).reduceRegion(
-        reducer=ee.Reducer.count(), geometry=region, scale=scale,
-        maxPixels=1e13, bestEffort=True, tileScale=8
-    ).getInfo() or {}
-    aoi_pixel_count = int(aoi_count_result.get("aoi_pixel") or 0)
+    score_count = int(quality_result.get("indice_multicriterio_count") or 0)
+    aoi_pixel_count = int(quality_result.get("aoi_pixel_count") or 0)
     grouped = ee.Image.pixelArea().divide(1e6).rename("area_km2").addBands(classes.rename("class_id")).reduceRegion(
         reducer=ee.Reducer.sum().group(groupField=1, groupName="class_id"),
         geometry=region, scale=scale, maxPixels=1e13, bestEffort=True).getInfo() or {}
