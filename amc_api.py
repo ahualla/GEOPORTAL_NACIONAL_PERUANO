@@ -119,7 +119,9 @@ def _sernanp_anp_collection(region):
                 properties = {key: value for key, value in properties.items()
                               if str(key).strip().lower() != "system:index"
                               and not str(key).strip().lower().startswith("system:")}
-                found.append(ee.Feature(ee.Geometry(geometry), properties))
+                ee_feature = ee.Feature(ee.Geometry(geometry), properties)
+                # Normalizar identificadores externos: system:index debe ser texto.
+                found.append(ee_feature.set("system:index", str(feature_number)))
             offset += len(layer_features)
             if not payload.get("exceededTransferLimit") and len(layer_features) < page_size:
                 break
@@ -377,7 +379,9 @@ def _geojson_to_ee_geometry(geojson):
             properties = {key: value for key, value in properties.items()
                           if str(key).strip().lower() != "system:index"
                           and not str(key).strip().lower().startswith("system:")}
-            ee_features.append(ee.Feature(ee.Geometry(geometry), properties))
+            ee_feature = ee.Feature(ee.Geometry(geometry), properties)
+            # GeoJSON puede traer IDs numéricos; Earth Engine exige system:index string.
+            ee_features.append(ee_feature.set("system:index", str(position)))
         if not ee_features:
             raise ValueError("La FeatureCollection no contiene geometrías válidas.")
         return ee.FeatureCollection(ee_features).geometry()
