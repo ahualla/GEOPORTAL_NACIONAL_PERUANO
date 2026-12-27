@@ -452,9 +452,16 @@ def resumen_indices_zona(datos: ConsultaMapa):
             for name in candidates:
                 value=stats.get(name)
                 output[name]=round(float(value),5) if value is not None else None
+        valid_names = [name for name, value in output.items() if value is not None]
+        missing_names = [name for name, value in output.items() if value is None]
         return {"status":"success","sensor":datos.satelite,"year":datos.anio,"indices":output,
-                "valid_indices":sum(v is not None for v in output.values()),
-                "note":"Sentinel-3 OLCI usa radiancia TOA; sus índices son proxies espectrales y no son directamente comparables con reflectancia de superficie." if sensor=="sentinel 3" else ""}
+                "valid_indices":len(valid_names),"indices_disponibles":valid_names,
+                "indices_sin_dato":missing_names,"escala_espacial_m":scale,
+                "control_calidad":{"indices_solicitados":len(candidates),
+                                   "indices_validos":len(valid_names),
+                                   "indices_sin_dato":len(missing_names),
+                                   "estado":"completo" if not missing_names else ("parcial" if valid_names else "sin_datos")},
+                "note":"Sentinel-3 OLCI usa radiancia TOA; sus índices son proxies espectrales y no son directamente comparables con reflectancia de superficie." if sensor=="sentinel 3" else ("Los índices sin valor se conservan como NoData; verifica cobertura de escenas y compatibilidad espectral." if missing_names else "Todos los índices solicitados para este sensor devolvieron valores espaciales válidos.")}
     except Exception as e:
         raise HTTPException(status_code=500,detail=str(e))
 
@@ -688,8 +695,21 @@ def serie_temporal_zona(datos: ConsultaMapa):
         if not serie:
             detalle = "; ".join(str(x["anio"]) + ": " + x["motivo"] for x in anos_omitidos[:5])
             raise RuntimeError("No se obtuvieron valores válidos para la serie temporal. " + detalle)
+        # Indicadores de calidad derivados de la serie ya calculada (sin nuevas consultas GEE).
+        valid_years = [int(item["anio"]) for item in serie]
+        expected_count = len(years)
+        valid_count = len(serie)
+        coverage_pct = round((valid_count / expected_count * 100.0), 2) if expected_count else 0.0
         return {"status": "success", "serie": serie, "intervalo_muestreo": paso,
-                "anos_omitidos": anos_omitidos, "observaciones_solicitadas": len(years)}
+                "anos_omitidos": anos_omitidos, "observaciones_solicitadas": expected_count,
+                "observaciones_validas": valid_count, "cobertura_temporal_pct": coverage_pct,
+                "primer_anio_valido": valid_years[0] if valid_years else None,
+                "ultimo_anio_valido": valid_years[-1] if valid_years else None,
+                "anios_validos": valid_years,
+                "metodo_muestreo": "anual" if paso == 1 else "intervalo_regular_con_extremos",
+                "nota_calidad": ("Serie con muestreo anual; los años sin observaciones se informan y no se imputan."
+                                 if paso == 1 else "Para reducir carga de cálculo se muestreó cada " + str(paso) +
+                                 " años y se conservó el extremo final; no representa una observación anual completa.")}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -859,6 +879,15 @@ def clc_multitemporal_zona(datos: ConsultaMapa):
             "transitions": transitions,
             "class_codes": class_codes, "class_labels": [CLC_LEGEND_C4[k][0] for k in class_codes],
             "class_colors": class_colors,
+            "quality_control": {
+                "legend_classes_available": len(class_codes),
+                "classes_observed_start": len(area_from),
+                "classes_observed_end": len(area_to),
+                "valid_area_km2": round(total_km2, 4),
+                "no_observation_area_km2": round(no_observed_km2, 4),
+                "valid_area_percent": round((total_km2 / region_km2 * 100) if region_km2 else 0, 2),
+                "area_basis": "Píxeles con clasificación válida en todos los años del intervalo; excluye NoData y código 27."
+            },
             "start_tile_url": from_vis, "end_tile_url": to_vis,
             "change_count_tile_url": change_vis,
             "stable_tile_url": stable_vis, "changed_tile_url": changed_vis,
