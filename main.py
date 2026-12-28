@@ -30,7 +30,7 @@ except ImportError:
     REPORTLAB_DISPONIBLE = False
 
 
-class PremiumMapPlate(Flowable):
+class PremiumMapPlate(Flowable if REPORTLAB_DISPONIBLE else object):
     """Lámina cartográfica con marco, norte, escala y metadatos."""
     def __init__(self, image_bytes, title, year, sensor, resolution, scale_km, source, subtitle="", palette=None, value_range=None, width=500):
         super().__init__()
@@ -1142,6 +1142,13 @@ def clc_descargar_pdf(datos: ConsultaMapa):
         def page_chrome(canvas, document):
             canvas.saveState()
             width, height = A4
+            canvas.setFillColor(colors.HexColor("#123B35"))
+            canvas.rect(0, height-30, width, 30, fill=1, stroke=0)
+            canvas.setFillColor(colors.white)
+            canvas.setFont("Helvetica-Bold", 9)
+            canvas.drawString(38, height-18, "GEOVISOR PERÚ")
+            canvas.setFont("Helvetica", 7)
+            canvas.drawRightString(width-38, height-18, "LABORATORIO DE ANÁLISIS ESPACIAL · INFORME TÉCNICO")
             canvas.setStrokeColor(colors.HexColor("#dbe5e1"))
             canvas.line(34, 34, width - 34, 34)
             canvas.setFont("Helvetica", 7)
@@ -1346,6 +1353,13 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
         def page_chrome(canvas, document):
             canvas.saveState()
             width, height = A4
+            canvas.setFillColor(colors.HexColor("#123B35"))
+            canvas.rect(0, height-30, width, 30, fill=1, stroke=0)
+            canvas.setFillColor(colors.white)
+            canvas.setFont("Helvetica-Bold", 9)
+            canvas.drawString(38, height-18, "GEOVISOR PERÚ")
+            canvas.setFont("Helvetica", 7)
+            canvas.drawRightString(width-38, height-18, "LABORATORIO DE ANÁLISIS ESPACIAL · INFORME TÉCNICO")
             canvas.setStrokeColor(colors.HexColor("#dbe5e1"))
             canvas.line(38, 34, width - 38, 34)
             canvas.setFont("Helvetica", 7)
@@ -1529,8 +1543,17 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                 change_url = delta.getThumbURL({"region": region, "dimensions": 1400, "format": "png", "min": -0.3, "max": 0.3, "palette": ["#b91c1c", "#f8fafc", "#15803d"]})
                 change_response = requests.get(change_url, timeout=90)
                 change_response.raise_for_status()
-                story.append(Paragraph(f"Mapa de diferencia {fin} menos {ini}", normal))
-                story.append(ReportImage(io.BytesIO(change_response.content), width=500, height=230, kind="proportional"))
+                bounds_coords = region.bounds().coordinates().getInfo()[0]
+                min_lon = min(pt[0] for pt in bounds_coords); max_lon = max(pt[0] for pt in bounds_coords)
+                min_lat = min(pt[1] for pt in bounds_coords); max_lat = max(pt[1] for pt in bounds_coords)
+                mid_lat = (min_lat + max_lat) / 2
+                width_km = max(0.01, (max_lon-min_lon) * 111.32 * math.cos(math.radians(mid_lat)))
+                story.append(PremiumMapPlate(change_response.content,f"CAMBIO DEL ÍNDICE · {fin} MENOS {ini}",
+                    f"{ini}–{fin}",datos.satelite,f"{r.get('scale_m') or 30} m nominales",width_km*0.20,
+                    "Fuente: composiciones satelitales procesadas con Google Earth Engine",
+                    subtitle="Diferencia entre fechas · rojo: disminución relativa · verde: aumento relativo",
+                    palette=["#b91c1c","#f8fafc","#15803d"],value_range="−0.30 a +0.30"))
+                story.append(Paragraph("La diferencia representa el valor final menos el inicial. Los tonos describen el signo de la variación del índice; no deben traducirse automáticamente en pérdida o ganancia de cobertura sin validación temática.",normal))
         except Exception as map_error:
             story.append(Paragraph("No fue posible adjuntar las vistas cartográficas: " + safe(map_error), normal))
         story.append(Paragraph("6. Gráficos del análisis", sub))
