@@ -16,6 +16,7 @@ import hmac
 import time
 import math
 from datetime import datetime, timezone
+from pdf_engine import make_page_chrome, pdf_response
 
 # --- VERIFICACIÓN Y CARGA DE REPORTLAB ---
 try:
@@ -1139,28 +1140,7 @@ def clc_descargar_pdf(datos: ConsultaMapa):
         region, years = r["region"], r["years"]
         buffer = io.BytesIO()
         doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=34, leftMargin=34, topMargin=48, bottomMargin=44)
-        def page_chrome(canvas, document):
-            canvas.saveState()
-            width, height = A4
-            canvas.setFillColor(colors.HexColor("#123B35"))
-            canvas.rect(0, height-30, width, 30, fill=1, stroke=0)
-            canvas.setFillColor(colors.white)
-            canvas.setFont("Helvetica-Bold", 9)
-            canvas.drawString(38, height-18, "GEOVISOR PERÚ")
-            canvas.setFont("Helvetica", 7)
-            canvas.drawRightString(width-38, height-18, "LABORATORIO DE ANÁLISIS ESPACIAL · INFORME TÉCNICO")
-            canvas.setStrokeColor(colors.HexColor("#dbe5e1"))
-            canvas.line(34, 34, width - 34, 34)
-            canvas.setFont("Helvetica", 7)
-            canvas.setFillColor(colors.HexColor("#64748b"))
-            canvas.drawString(34, 22, "GEOVISOR PERÚ · MapBiomas Perú Colección 4")
-            canvas.drawRightString(width - 34, 22, f"Página {document.page}")
-            if document.page > 1:
-                canvas.setFont("Helvetica-Bold", 7)
-                canvas.setFillColor(colors.HexColor("#176B5B"))
-                canvas.drawString(34, height - 25, "INFORME CLC MULTITEMPORAL · RESULTADOS Y TRAZABILIDAD")
-                canvas.line(34, height - 31, width - 34, height - 31)
-            canvas.restoreState()
+        page_chrome = make_page_chrome("INFORME CLC MULTITEMPORAL", "MapBiomas Perú · Colección 4")
         styles = getSampleStyleSheet()
         title = ParagraphStyle("CLCTitle", parent=styles["Title"], fontSize=19, leading=23, textColor=colors.HexColor("#123B35"), alignment=1, spaceAfter=8)
         sub = ParagraphStyle("CLCSub", parent=styles["Heading2"], fontSize=11, textColor=colors.HexColor("#176B5B"), spaceBefore=12, spaceAfter=6)
@@ -1202,31 +1182,35 @@ def clc_descargar_pdf(datos: ConsultaMapa):
         ]
         story.append(Paragraph("2. Productos cartográficos", sub))
         for caption, image in map_specs:
-            vis = image
-            if caption.startswith("Mapa 1") or caption.startswith("Mapa 2"):
-                vis = image.remap(class_codes,sequential,0)
-                params = {"region":region,"dimensions":1500,"format":"png","min":0,"max":len(class_codes),"palette":["000000"]+palette}
-            elif caption.startswith("Mapa 3"):
-                params = {"region":region,"dimensions":1500,"format":"png","min":0,"max":max(1,len(years)-1),"palette":["1f8d49","f1c40f","d4271e"]}
-            elif caption.startswith("Mapa 4"):
-                params = {"region":region,"dimensions":1500,"format":"png","min":0,"max":1,"palette":["d4271e","1f8d49"]}
-            else:
-                params = {"region":region,"dimensions":1500,"format":"png","min":0,"max":1,"palette":["000000","d7191c"]}
-            thumb = requests.get(vis.getThumbURL(params),timeout=120)
-            thumb.raise_for_status()
-            bounds_coords = region.bounds().coordinates().getInfo()[0]
-            min_lon = min(pt[0] for pt in bounds_coords); max_lon = max(pt[0] for pt in bounds_coords)
-            min_lat = min(pt[1] for pt in bounds_coords); max_lat = max(pt[1] for pt in bounds_coords)
-            mid_lat = (min_lat + max_lat) / 2
-            width_km = max(0.01, (max_lon-min_lon) * 111.32 * math.cos(math.radians(mid_lat)))
-            class_legend = [CLC_LEGEND_C4[k][1] for k in class_codes]
-            map_year = years[-1] if "final" in caption.lower() else years[0] if "inicio" in caption.lower() else f"{years[0]}–{years[-1]}"
-            story.append(PremiumMapPlate(thumb.content,caption.upper(),map_year,"Landsat / MapBiomas","30 m",
-                width_km*0.20,"Fuente: MapBiomas Perú · Colección 4 · Landsat",
-                subtitle="Cobertura y uso del suelo · análisis multitemporal del área delimitada",
-                palette=class_legend[:8]))
-            story.append(Paragraph("Lectura técnica: las clases representan categorías oficiales de cobertura y uso del suelo. La comparación temporal considera píxeles observados válidamente; las áreas sin observación se reportan por separado.",normal))
-            story.append(Spacer(1,8))
+            try:
+                vis = image
+                if caption.startswith("Mapa 1") or caption.startswith("Mapa 2"):
+                    vis = image.remap(class_codes,sequential,0)
+                    params = {"region":region,"dimensions":1500,"format":"png","min":0,"max":len(class_codes),"palette":["000000"]+palette}
+                elif caption.startswith("Mapa 3"):
+                    params = {"region":region,"dimensions":1500,"format":"png","min":0,"max":max(1,len(years)-1),"palette":["1f8d49","f1c40f","d4271e"]}
+                elif caption.startswith("Mapa 4"):
+                    params = {"region":region,"dimensions":1500,"format":"png","min":0,"max":1,"palette":["d4271e","1f8d49"]}
+                else:
+                    params = {"region":region,"dimensions":1500,"format":"png","min":0,"max":1,"palette":["000000","d7191c"]}
+                thumb = requests.get(vis.getThumbURL(params),timeout=120)
+                thumb.raise_for_status()
+                bounds_coords = region.bounds().coordinates().getInfo()[0]
+                min_lon = min(pt[0] for pt in bounds_coords); max_lon = max(pt[0] for pt in bounds_coords)
+                min_lat = min(pt[1] for pt in bounds_coords); max_lat = max(pt[1] for pt in bounds_coords)
+                mid_lat = (min_lat + max_lat) / 2
+                width_km = max(0.01, (max_lon-min_lon) * 111.32 * math.cos(math.radians(mid_lat)))
+                class_legend = [CLC_LEGEND_C4[k][1] for k in class_codes]
+                map_year = years[-1] if "final" in caption.lower() else years[0] if "inicio" in caption.lower() else f"{years[0]}–{years[-1]}"
+                story.append(PremiumMapPlate(thumb.content,caption.upper(),map_year,"Landsat / MapBiomas","30 m",
+                    width_km*0.20,"Fuente: MapBiomas Perú · Colección 4 · Landsat",
+                    subtitle="Cobertura y uso del suelo · análisis multitemporal del área delimitada",
+                    palette=class_legend[:8]))
+                story.append(Paragraph("Lectura técnica: las clases representan categorías oficiales de cobertura y uso del suelo. La comparación temporal considera píxeles observados válidamente; las áreas sin observación se reportan por separado.",normal))
+                story.append(Spacer(1,8))
+
+            except Exception as map_error:
+                story.append(Paragraph("<b>" + safe(caption) + "</b> · Mapa no disponible: " + safe(map_error), normal))
         story.append(Paragraph("3. Leyenda temática MapBiomas Perú · Colección 4",sub))
         legend_rows = []
         legend_items = list(CLC_LEGEND_C4.items())
@@ -1266,8 +1250,7 @@ def clc_descargar_pdf(datos: ConsultaMapa):
         story.append(Paragraph("Se utilizaron directamente los mapas anuales oficiales de MapBiomas Perú, Colección 4, basados en Landsat a 30 m. La metodología de la colección integra mosaicos anuales, variables espectrales, temporales, texturales y topográficas, clasificación Random Forest, posclasificación, integración y validación. Este informe realiza el análisis espacial de esos mapas para el polígono seleccionado; no reproduce ni sustituye el entrenamiento ni la validación del clasificador original. Para calcular estabilidad del intervalo se consideran únicamente píxeles con clases observadas y válidas durante todos los años seleccionados; la clase No observado se excluye de los cambios y se reporta por separado.",normal))
         story.append(Paragraph("Fuente de datos: MapBiomas Perú, Colección 4.0. Asset: "+safe(MAPBIOMAS_PERU_C4)+". Cite MapBiomas Perú y la versión de colección al reutilizar los productos.",normal))
         doc.build(story, onFirstPage=page_chrome, onLaterPages=page_chrome)
-        buffer.seek(0)
-        return StreamingResponse(buffer,media_type="application/pdf",headers={"Content-Disposition":"attachment; filename=INFORME_CLC_MAPBIOMAS_"+str(years[0])+"_"+str(years[-1])+".pdf"})
+        return pdf_response(buffer, "INFORME_CLC_MAPBIOMAS_" + str(years[0]) + "_" + str(years[-1]) + ".pdf")
     except Exception as e:
         raise HTTPException(status_code=500,detail=str(e))
 
@@ -1350,40 +1333,26 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
         doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=38, leftMargin=38, topMargin=48, bottomMargin=45)
         story = []
         styles = getSampleStyleSheet()
-        def page_chrome(canvas, document):
-            canvas.saveState()
-            width, height = A4
-            canvas.setFillColor(colors.HexColor("#123B35"))
-            canvas.rect(0, height-30, width, 30, fill=1, stroke=0)
-            canvas.setFillColor(colors.white)
-            canvas.setFont("Helvetica-Bold", 9)
-            canvas.drawString(38, height-18, "GEOVISOR PERÚ")
-            canvas.setFont("Helvetica", 7)
-            canvas.drawRightString(width-38, height-18, "LABORATORIO DE ANÁLISIS ESPACIAL · INFORME TÉCNICO")
-            canvas.setStrokeColor(colors.HexColor("#dbe5e1"))
-            canvas.line(38, 34, width - 38, 34)
-            canvas.setFont("Helvetica", 7)
-            canvas.setFillColor(colors.HexColor("#64748b"))
-            canvas.drawString(38, 22, "GEOVISOR PERÚ · Laboratorio de análisis espacial")
-            canvas.drawRightString(width - 38, 22, f"Página {document.page}")
-            if document.page > 1:
-                canvas.setFont("Helvetica-Bold", 7)
-                canvas.setFillColor(colors.HexColor("#176B5B"))
-                canvas.drawString(38, height - 25, "INFORME TÉCNICO · RESULTADOS Y TRAZABILIDAD")
-                canvas.setStrokeColor(colors.HexColor("#dbe5e1"))
-                canvas.line(38, height - 31, width - 38, height - 31)
-            canvas.restoreState()
+        page_chrome = make_page_chrome("INFORME TÉCNICO · ANÁLISIS ESPACIAL", "Laboratorio de análisis espacial")
         title = ParagraphStyle("GeoTitle", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=21, leading=25, alignment=1, textColor=colors.HexColor("#123B35"), spaceAfter=8)
         sub = ParagraphStyle("GeoSub", parent=styles["Heading2"], fontName="Helvetica-Bold", fontSize=11, textColor=colors.HexColor("#176B5B"), spaceBefore=13, spaceAfter=7)
         normal = ParagraphStyle("GeoNormal", parent=styles["BodyText"], fontName="Helvetica", fontSize=8.5, leading=12, textColor=colors.HexColor("#334155"))
         cell = ParagraphStyle("GeoCell", parent=normal, fontSize=7.5, leading=9)
         story.append(Paragraph("GEOVISOR PERÚ — INFORME TÉCNICO DE ANÁLISIS ESPACIAL", title))
         safe = lambda value: html.escape(str(value if value is not None else "—"))
+        def safe_number(value, digits=3):
+            try:
+                number = float(value)
+                return safe(round(number, digits)) if math.isfinite(number) else "No disponible"
+            except (TypeError, ValueError, OverflowError):
+                return "No disponible"
         story.append(Paragraph(f"<b>Área:</b> {safe(datos.departamento)} / {safe(datos.provincia)} / {safe(datos.distrito)}", normal))
         story.append(Paragraph(f"<b>Índice:</b> {safe(datos.indice.upper())} &nbsp;&nbsp; <b>Periodo:</b> {datos.anio}–{datos.anio_final or datos.anio} &nbsp;&nbsp; <b>Sensor:</b> {safe(datos.satelite)}", normal))
-        all_results = datos.resultados or {}
-        r = all_results.get("final", all_results)
-        r0 = all_results.get("inicio", {})
+        all_results = datos.resultados if isinstance(datos.resultados, dict) else {}
+        final_candidate = all_results.get("final", all_results)
+        initial_candidate = all_results.get("inicio", {})
+        r = final_candidate if isinstance(final_candidate, dict) else {}
+        r0 = initial_candidate if isinstance(initial_candidate, dict) else {}
         story.append(Paragraph("RESUMEN EJECUTIVO", sub))
         try:
             area_exec = float(r.get("area_km2")) if r.get("area_km2") is not None else None
@@ -1503,9 +1472,9 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
             ("Estrés vegetal (0–1)","vegetation_stress_proxy","Proxy derivado del índice")
         ]:
             value=metrics.get(key)
-            metric_rows.append([Paragraph(label,cell),Paragraph(safe(round(float(value),3)) if value is not None else "No disponible",cell),Paragraph(source,cell)])
+            metric_rows.append([Paragraph(label,cell),Paragraph(safe_number(value,3),cell),Paragraph(source,cell)])
         for key,value in (datos.indices or {}).items():
-            metric_rows.append([Paragraph("Media espacial "+safe(key),cell),Paragraph(safe(round(float(value),5)) if value is not None else "No disponible",cell),Paragraph("Promedio de píxeles válidos en el área",cell)])
+            metric_rows.append([Paragraph("Media espacial "+safe(key),cell),Paragraph(safe_number(value,5),cell),Paragraph("Promedio de píxeles válidos en el área",cell)])
         mt=Table(metric_rows,colWidths=[175,95,195],repeatRows=1)
         mt.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#176B5B")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#F3F7F6")]),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#D5E0DD")),("VALIGN",(0,0),(-1,-1),"TOP"),("LEFTPADDING",(0,0),(-1,-1),6),("RIGHTPADDING",(0,0),(-1,-1),6),("TOPPADDING",(0,0),(-1,-1),5),("BOTTOMPADDING",(0,0),(-1,-1),5)]))
         story.append(mt)
@@ -1582,9 +1551,7 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
         story.append(Paragraph("Los resultados corresponden a composiciones anuales de imágenes satelitales según disponibilidad del sensor, con máscaras de calidad y cálculo del índice seleccionado. La comparación se calcula como valor final menos inicial. Las clases representan variación del índice; no equivalen automáticamente a pérdida o ganancia de cobertura forestal. Las áreas sin observación válida se mantienen como NoData y no se interpretan como cero. La escala de cálculo no incrementa la resolución nativa de los insumos.", normal))
         story.append(Paragraph("Parámetros: " + safe(datos.satelite) + " · nubosidad máxima configurada: " + safe(datos.nubosidad_max) + "% · periodo: " + safe(datos.anio) + "–" + safe(datos.anio_final or datos.anio) + ". Generación UTC: " + datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), normal))
         doc.build(story, onFirstPage=page_chrome, onLaterPages=page_chrome)
-        buffer.seek(0)
-        return StreamingResponse(buffer, media_type="application/pdf",
-            headers={"Content-Disposition": f"attachment; filename=INFORME_{datos.indice.upper()}_{datos.anio}_{datos.anio_final or datos.anio}.pdf"})
+        return pdf_response(buffer, f"INFORME_{datos.indice.upper()}_{datos.anio}_{datos.anio_final or datos.anio}.pdf")
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
