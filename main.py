@@ -20,13 +20,85 @@ from datetime import datetime, timezone
 # --- VERIFICACIÓN Y CARGA DE REPORTLAB ---
 try:
     from reportlab.lib.pagesizes import A4
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether, Image as ReportImage
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether, Image as ReportImage, Flowable
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib import colors
+    from reportlab.lib.utils import ImageReader
     from reportlab.graphics.shapes import Drawing, Line, String, Rect
     REPORTLAB_DISPONIBLE = True
 except ImportError:
     REPORTLAB_DISPONIBLE = False
+
+
+class PremiumMapPlate(Flowable):
+    """Lámina cartográfica con marco, norte, escala y metadatos."""
+    def __init__(self, image_bytes, title, year, sensor, resolution, scale_km, source, subtitle="", palette=None, value_range=None, width=500):
+        super().__init__()
+        self.image_bytes=image_bytes; self.title=str(title); self.year=str(year)
+        self.sensor=str(sensor or "No informado"); self.resolution=str(resolution or "No informada")
+        self.scale_km=max(0.01,float(scale_km or 1)); self.source=str(source or "Fuente no informada")
+        self.subtitle=str(subtitle or ""); self.palette=palette or ["#b91c1c","#f8fafc","#15803d"]
+        self.value_range=value_range; self.width=width; self.height=300
+    def wrap(self, availWidth, availHeight):
+        self.width=min(self.width,availWidth); return self.width,self.height
+    def draw(self):
+        c=self.canv; w,h=self.width,self.height; c.saveState()
+        c.setFillColor(colors.white); c.setStrokeColor(colors.HexColor("#cbd5e1")); c.roundRect(0,0,w,h,8,fill=1,stroke=1)
+        c.setFillColor(colors.HexColor("#123B35")); c.roundRect(0,h-39,w,39,8,fill=1,stroke=0); c.rect(0,h-39,w,8,fill=1,stroke=0)
+        c.setFillColor(colors.white); c.setFont("Helvetica-Bold",10); c.drawString(12,h-16,self.title[:88])
+        c.setFont("Helvetica",7); c.drawString(12,h-29,self.subtitle[:125])
+        image_y,image_h=48,h-96
+        try:
+            reader=ImageReader(io.BytesIO(self.image_bytes)); iw,ih=reader.getSize()
+            scale=min((w-24)/float(iw),image_h/float(ih)); dw,dh=iw*scale,ih*scale
+            dx,dy=(w-dw)/2,image_y+(image_h-dh)/2
+            c.setFillColor(colors.HexColor("#f1f5f9")); c.rect(8,image_y-2,w-16,image_h+4,fill=1,stroke=0)
+            c.drawImage(reader,dx,dy,width=dw,height=dh,preserveAspectRatio=True,mask="auto")
+        except Exception:
+            c.setFillColor(colors.HexColor("#fee2e2")); c.drawString(16,image_y+image_h/2,"No se pudo incorporar la imagen cartográfica.")
+        c.setStrokeColor(colors.HexColor("#334155")); c.setLineWidth(0.7); c.rect(8,image_y-2,w-16,image_h+4,fill=0,stroke=1)
+        nx,ny=w-27,image_y+image_h-23
+        c.setFillColor(colors.white); c.roundRect(nx-13,ny-13,26,31,4,fill=1,stroke=1)
+        c.setFillColor(colors.HexColor("#0f172a")); c.setFont("Helvetica-Bold",8); c.drawCentredString(nx,ny+10,"N")
+        c.setLineWidth(1.5); c.line(nx,ny-7,nx,ny+5)
+        p=c.beginPath(); p.moveTo(nx,ny+7); p.lineTo(nx-4,ny+1); p.lineTo(nx+4,ny+1); p.close(); c.drawPath(p,fill=1,stroke=0)
+        bx,by,bw=16,29,(w-32)*0.20
+        c.setFillColor(colors.HexColor("#0f172a")); c.rect(bx,by,bw/2,4,fill=1,stroke=0)
+        c.setFillColor(colors.white); c.rect(bx+bw/2,by,bw/2,4,fill=1,stroke=0)
+        c.setStrokeColor(colors.HexColor("#0f172a")); c.rect(bx,by,bw,4,fill=0,stroke=1)
+        c.setFillColor(colors.HexColor("#334155")); c.setFont("Helvetica",6.5)
+        c.drawString(bx,by-8,"0"); c.drawRightString(bx+bw,by-8,f"{self.scale_km:.2f} km")
+        c.drawString(bx+bw+12,by-1,"Escala gráfica aproximada")
+        c.setFont("Helvetica-Bold",6.5); c.drawRightString(w-12,by+7,f"AÑO {self.year}  |  {self.sensor}  |  {self.resolution}")
+        if self.value_range:
+            c.setFont("Helvetica",6); c.drawRightString(w-12,by-8,f"Rango visual: {self.value_range}")
+        lx,ly=w-12-(len(self.palette[:8])*13),13
+        for color in self.palette[:8]:
+            try: c.setFillColor(colors.HexColor(color if str(color).startswith("#") else "#"+str(color)))
+            except Exception: c.setFillColor(colors.HexColor("#94a3b8"))
+            c.rect(lx,ly,10,5,fill=1,stroke=0); lx+=13
+        c.setFillColor(colors.HexColor("#64748b")); c.setFont("Helvetica",5.8); c.drawString(12,8,self.source[:105])
+        c.restoreState()
+
+def _technical_index_note(index):
+    notes={
+      "NDVI":"Describe verdor y actividad fotosintética relativa; depende de cobertura, estación, suelo expuesto y condiciones atmosféricas.",
+      "EVI":"Realza la señal de vegetación y reduce parcialmente influencias del suelo y la atmósfera; no equivale directamente a biomasa.",
+      "SAVI":"Ajusta el contraste de vegetación considerando la influencia del suelo, especialmente en coberturas abiertas.",
+      "MSAVI":"Reduce la influencia del suelo en vegetación dispersa mediante un ajuste basado en bandas roja e infrarroja cercana.",
+      "NDMI":"Representa variaciones relativas asociadas al contenido de humedad de la vegetación y la estructura del dosel.",
+      "NDWI":"Resalta contrastes espectrales asociados al agua; la interpretación depende de la formulación y del sensor.",
+      "MNDWI":"Favorece la identificación de agua abierta frente a algunas superficies construidas, según contexto y umbrales.",
+      "NDSI":"Resalta nieve y hielo mediante contraste verde-SWIR; debe revisarse junto con sombras, nubes y superficies brillantes.",
+      "BSI":"Resalta suelo desnudo y superficies expuestas; valores altos no identifican por sí solos minería ni degradación.",
+      "NBR":"Evalúa contrastes espectrales asociados a áreas quemadas y cambios en vegetación; requiere contexto temporal.",
+      "NDBI":"Resalta patrones espectrales asociados a superficies construidas; no es por sí solo un mapa validado de urbanización.",
+      "LST":"Expresa temperatura superficial estimada; no debe confundirse con temperatura del aire.",
+      "VV":"Retrodispersión radar VV; responde a rugosidad, humedad, geometría y estructura de la superficie.",
+      "VH":"Retrodispersión radar VH; aporta información sobre dispersión volumétrica y estructura de la cobertura."
+    }
+    return notes.get(str(index).upper(),"Índice espectral o radar de respuesta relativa. Interprétese considerando sensor, resolución, máscara de calidad, estación y condiciones de observación.")
+
 
 GEE_CONECTADO = False
 GEE_ERROR = None
@@ -1135,26 +1207,19 @@ def clc_descargar_pdf(datos: ConsultaMapa):
                 params = {"region":region,"dimensions":1500,"format":"png","min":0,"max":1,"palette":["000000","d7191c"]}
             thumb = requests.get(vis.getThumbURL(params),timeout=120)
             thumb.raise_for_status()
-            story.append(Paragraph(caption,normal))
-            story.append(ReportImage(io.BytesIO(thumb.content),width=500,height=260,kind="proportional"))
-            # Norte y escala gráfica aproximada calculada desde la extensión geográfica.
             bounds_coords = region.bounds().coordinates().getInfo()[0]
             min_lon = min(pt[0] for pt in bounds_coords); max_lon = max(pt[0] for pt in bounds_coords)
             min_lat = min(pt[1] for pt in bounds_coords); max_lat = max(pt[1] for pt in bounds_coords)
             mid_lat = (min_lat + max_lat) / 2
             width_km = max(0.01, (max_lon-min_lon) * 111.32 * math.cos(math.radians(mid_lat)))
-            scale_km = width_km * 0.20
-            decor = Drawing(500,24)
-            decor.add(Rect(10,9,100,5,fillColor=colors.HexColor("#1f2937"),strokeColor=colors.HexColor("#1f2937")))
-            decor.add(String(10,1,"0",fontSize=7,fillColor=colors.HexColor("#334155")))
-            decor.add(String(112,1,str(round(scale_km,2))+" km",fontSize=7,fillColor=colors.HexColor("#334155")))
-            decor.add(String(160,9,"Escala gráfica aproximada",fontSize=7,fillColor=colors.HexColor("#334155")))
-            decor.add(Line(470,5,470,19,strokeColor=colors.HexColor("#111827"),strokeWidth=1.5))
-            decor.add(Line(470,19,465,13,strokeColor=colors.HexColor("#111827"),strokeWidth=1.5))
-            decor.add(Line(470,19,475,13,strokeColor=colors.HexColor("#111827"),strokeWidth=1.5))
-            decor.add(String(466,20,"N",fontSize=8,fontName="Helvetica-Bold",fillColor=colors.HexColor("#111827")))
-            story.append(decor)
-            story.append(Spacer(1,6))
+            class_legend = [CLC_LEGEND_C4[k][1] for k in class_codes]
+            map_year = years[-1] if "final" in caption.lower() else years[0] if "inicio" in caption.lower() else f"{years[0]}–{years[-1]}"
+            story.append(PremiumMapPlate(thumb.content,caption.upper(),map_year,"Landsat / MapBiomas","30 m",
+                width_km*0.20,"Fuente: MapBiomas Perú · Colección 4 · Landsat",
+                subtitle="Cobertura y uso del suelo · análisis multitemporal del área delimitada",
+                palette=class_legend[:8]))
+            story.append(Paragraph("Lectura técnica: las clases representan categorías oficiales de cobertura y uso del suelo. La comparación temporal considera píxeles observados válidamente; las áreas sin observación se reportan por separado.",normal))
+            story.append(Spacer(1,8))
         story.append(Paragraph("3. Leyenda temática MapBiomas Perú · Colección 4",sub))
         legend_rows = []
         legend_items = list(CLC_LEGEND_C4.items())
@@ -1302,6 +1367,9 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
         safe = lambda value: html.escape(str(value if value is not None else "—"))
         story.append(Paragraph(f"<b>Área:</b> {safe(datos.departamento)} / {safe(datos.provincia)} / {safe(datos.distrito)}", normal))
         story.append(Paragraph(f"<b>Índice:</b> {safe(datos.indice.upper())} &nbsp;&nbsp; <b>Periodo:</b> {datos.anio}–{datos.anio_final or datos.anio} &nbsp;&nbsp; <b>Sensor:</b> {safe(datos.satelite)}", normal))
+        all_results = datos.resultados or {}
+        r = all_results.get("final", all_results)
+        r0 = all_results.get("inicio", {})
         story.append(Paragraph("RESUMEN EJECUTIVO", sub))
         try:
             area_exec = float(r.get("area_km2")) if r.get("area_km2") is not None else None
@@ -1317,9 +1385,6 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                      + "La interpretación depende del índice, sensor, máscara de calidad y cobertura espacial válida.")
         story.append(Paragraph(executive, normal))
         story.append(Paragraph("1. Resultados estadísticos", sub))
-        all_results = datos.resultados or {}
-        r = all_results.get("final", all_results)
-        r0 = all_results.get("inicio", {})
         rows = [[Paragraph("<b>Indicador</b>", cell), Paragraph("<b>Resultado</b>", cell)]]
         labels = [("Área analizada (km²)", "area_km2"), ("Media", "val_prom"), ("Mediana", "val_median"),
                   ("Desviación estándar", "val_std"), ("Mínimo", "val_min"), ("Máximo", "val_max"),
@@ -1443,24 +1508,19 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                 thumb_url = index_map.getThumbURL({"region": region, "dimensions": 1400, "format": "png", "min": vmin, "max": vmax, "palette": paleta})
                 thumb_response = requests.get(thumb_url, timeout=90)
                 thumb_response.raise_for_status()
-                story.append(Paragraph(f"Mapa del índice {safe(datos.indice)} — {year}", normal))
-                story.append(ReportImage(io.BytesIO(thumb_response.content), width=500, height=230, kind="proportional"))
                 bounds_coords = region.bounds().coordinates().getInfo()[0]
                 min_lon = min(pt[0] for pt in bounds_coords); max_lon = max(pt[0] for pt in bounds_coords)
                 min_lat = min(pt[1] for pt in bounds_coords); max_lat = max(pt[1] for pt in bounds_coords)
                 mid_lat = (min_lat + max_lat) / 2
                 width_km = max(0.01, (max_lon-min_lon) * 111.32 * math.cos(math.radians(mid_lat)))
-                decor = Drawing(500,24)
-                decor.add(Rect(10,9,100,5,fillColor=colors.HexColor("#1f2937"),strokeColor=colors.HexColor("#1f2937")))
-                decor.add(String(10,1,"0",fontSize=7,fillColor=colors.HexColor("#334155")))
-                decor.add(String(112,1,str(round(width_km*0.20,2))+" km",fontSize=7,fillColor=colors.HexColor("#334155")))
-                decor.add(String(160,9,"Escala gráfica aproximada",fontSize=7,fillColor=colors.HexColor("#334155")))
-                decor.add(Line(470,5,470,19,strokeColor=colors.HexColor("#111827"),strokeWidth=1.5))
-                decor.add(Line(470,19,465,13,strokeColor=colors.HexColor("#111827"),strokeWidth=1.5))
-                decor.add(Line(470,19,475,13,strokeColor=colors.HexColor("#111827"),strokeWidth=1.5))
-                decor.add(String(466,20,"N",fontSize=8,fontName="Helvetica-Bold",fillColor=colors.HexColor("#111827")))
-                story.append(decor)
-                story.append(Spacer(1, 8))
+                scale_m = r.get("scale_m") or (10 if "Sentinel" in str(datos.satelite) else 30)
+                story.append(PremiumMapPlate(thumb_response.content,f"ÍNDICE {safe(datos.indice).upper()} · MAPA TEMÁTICO",
+                    year,datos.satelite,f"{scale_m} m nominales",width_km*0.20,
+                    "Fuente: composiciones satelitales procesadas con Google Earth Engine",
+                    subtitle=f"Área delimitada · periodo {datos.anio}–{datos.anio_final or datos.anio}",
+                    palette=paleta,value_range=f"{vmin} a {vmax}"))
+                story.append(Paragraph(_technical_index_note(datos.indice),normal))
+                story.append(Spacer(1,10))
             if len(years_for_maps) == 2:
                 ini, fin = years_for_maps
                 idx_ini = calcular_todos_los_indices(obtener_imagen_por_año(ini, region, datos.satelite, datos.nubosidad_max), datos.indice, ini, datos.satelite)
