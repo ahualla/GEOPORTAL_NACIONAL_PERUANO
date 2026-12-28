@@ -733,7 +733,7 @@ def descargar_amc_pdf(req: AMCRequest):
                 })
                 image_response = requests.get(thumb_url, timeout=(10, 60))
                 image_response.raise_for_status()
-                if not image_response.content.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+                if not image_response.content.startswith(b"\x89PNG\r\n\x1a\n"):
                     raise RuntimeError("Earth Engine no devolvió una imagen PNG válida.")
                 story.append(PremiumMapPlate(
                     image_response.content, title_text, req.anio, base_sensor,
