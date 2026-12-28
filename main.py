@@ -1358,11 +1358,11 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
         initial_stats = initial_candidate if isinstance(initial_candidate, dict) else {}
         story.append(Paragraph("RESUMEN EJECUTIVO", sub))
         try:
-            area_exec = float(final_stats.get("area_km2")) if r.get("area_km2") is not None else None
+            area_exec = float(final_stats.get("area_km2")) if final_stats.get("area_km2") is not None else None
         except (TypeError, ValueError):
             area_exec = None
         try:
-            delta_exec = float(r.get("val_prom")) - float(initial_stats.get("val_prom")) if r0 and r.get("val_prom") is not None and r0.get("val_prom") is not None else None
+            delta_exec = float(final_stats.get("val_prom")) - float(initial_stats.get("val_prom")) if initial_stats and final_stats.get("val_prom") is not None and initial_stats.get("val_prom") is not None else None
         except (TypeError, ValueError):
             delta_exec = None
         executive = (f"Se evaluó <b>{safe(datos.indice.upper())}</b> en el área delimitada para el periodo <b>{datos.anio}–{datos.anio_final or datos.anio}</b>. "
@@ -1376,16 +1376,16 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                   ("Desviación estándar", "val_std"), ("Mínimo", "val_min"), ("Máximo", "val_max"),
                   ("Percentil 25", "val_p25"), ("Percentil 75", "val_p75"), ("Píxeles válidos", "pixel_count"),
                   ("Escenas utilizadas", "scene_count")]
-        if r0:
-            rows.append([Paragraph("Media del año inicial", cell), Paragraph(safe(r0.get("val_prom", "No disponible")), cell)])
-            rows.append([Paragraph("Media del año final", cell), Paragraph(safe(r.get("val_prom", "No disponible")), cell)])
+        if initial_stats:
+            rows.append([Paragraph("Media del año inicial", cell), Paragraph(safe(initial_stats.get("val_prom", "No disponible")), cell)])
+            rows.append([Paragraph("Media del año final", cell), Paragraph(safe(final_stats.get("val_prom", "No disponible")), cell)])
             try:
-                delta_mean = float(r.get("val_prom")) - float(r0.get("val_prom"))
+                delta_mean = float(final_stats.get("val_prom")) - float(initial_stats.get("val_prom"))
                 rows.append([Paragraph("Cambio absoluto de la media", cell), Paragraph(safe(round(delta_mean, 5)), cell)])
             except (TypeError, ValueError):
                 pass
         for label, key in labels:
-            rows.append([Paragraph(label, cell), Paragraph(safe(r.get(key, "No disponible")), cell)])
+            rows.append([Paragraph(label, cell), Paragraph(safe(final_stats.get(key, "No disponible")), cell)])
         table = Table(rows, colWidths=[260, 240], repeatRows=1)
         table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#14532d")),
             ("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),
@@ -1499,7 +1499,7 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                 min_lat = min(pt[1] for pt in bounds_coords); max_lat = max(pt[1] for pt in bounds_coords)
                 mid_lat = (min_lat + max_lat) / 2
                 width_km = max(0.01, (max_lon-min_lon) * 111.32 * math.cos(math.radians(mid_lat)))
-                scale_m = r.get("scale_m") or (10 if "Sentinel" in str(datos.satelite) else 30)
+                scale_m = final_stats.get("scale_m") or (10 if "Sentinel" in str(datos.satelite) else 30)
                 story.append(PremiumMapPlate(thumb_response.content,f"ÍNDICE {safe(datos.indice).upper()} · MAPA TEMÁTICO",
                     year,datos.satelite,f"{scale_m} m nominales",width_km*0.20,
                     "Fuente: composiciones satelitales procesadas con Google Earth Engine",
@@ -1521,7 +1521,7 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
                 mid_lat = (min_lat + max_lat) / 2
                 width_km = max(0.01, (max_lon-min_lon) * 111.32 * math.cos(math.radians(mid_lat)))
                 story.append(PremiumMapPlate(change_response.content,f"CAMBIO DEL ÍNDICE · {fin} MENOS {ini}",
-                    f"{ini}–{fin}",datos.satelite,f"{r.get('scale_m') or 30} m nominales",width_km*0.20,
+                    f"{ini}–{fin}",datos.satelite,f"{final_stats.get('scale_m') or 30} m nominales",width_km*0.20,
                     "Fuente: composiciones satelitales procesadas con Google Earth Engine",
                     subtitle="Diferencia entre fechas · rojo: disminución relativa · verde: aumento relativo",
                     palette=["#b91c1c","#f8fafc","#15803d"],value_range="−0.30 a +0.30"))
@@ -1543,9 +1543,9 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
         story.append(Paragraph("7. Control de calidad y trazabilidad", sub))
         quality_rows = [[Paragraph("<b>Control</b>",cell),Paragraph("<b>Resultado</b>",cell)]]
         for label, key in [("Píxeles válidos","pixel_count"),("Escenas utilizadas","scene_count"),("Área evaluada (km²)","area_km2")]:
-            value = r.get(key)
+            value = final_stats.get(key)
             quality_rows.append([Paragraph(label,cell),Paragraph(safe(value if value is not None else "No informado"),cell)])
-        fallback = r.get("cloud_filter_fallback")
+        fallback = final_stats.get("cloud_filter_fallback")
         quality_rows.append([Paragraph("Relajación del filtro de nubosidad",cell),Paragraph("Sí" if fallback else ("No" if fallback is False else "No informado"),cell)])
         quality_table=Table(quality_rows,colWidths=[260,240],repeatRows=1)
         quality_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#176B5B")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("PADDING",(0,0),(-1,-1),4)]))
