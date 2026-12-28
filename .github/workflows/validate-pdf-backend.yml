@@ -1,0 +1,27 @@
+name: Validate PDF backend
+on:
+  push:
+    branches: [main, enhancements/pdf-cartografia-profesional]
+  pull_request:
+    branches: [main]
+jobs:
+  python-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile backend modules
+        run: python -m py_compile main.py amc_api.py
+      - name: Verify PDF map plate integration
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          source = Path("main.py").read_text(encoding="utf-8")
+          required = ["class PremiumMapPlate", "@app.post(\"/descargar-pdf\")", "@app.post(\"/clc-descargar-pdf\")", "_technical_index_note"]
+          missing = [item for item in required if item not in source]
+          if missing:
+              raise SystemExit("Missing PDF report components: " + ", ".join(missing))
+          print("PDF map plate and report endpoints found.")
+          PY
