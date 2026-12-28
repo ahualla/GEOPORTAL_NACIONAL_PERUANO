@@ -13,13 +13,13 @@ jobs:
         with:
           python-version: "3.11"
       - name: Compile backend modules
-        run: python -m py_compile main.py amc_api.py
+        run: python -m py_compile main.py amc_api.py pdf_engine.py && python -m unittest discover -s tests -v
       - name: Verify PDF map plate integration
         run: |
           python - <<'PY'
           from pathlib import Path
           source = Path("main.py").read_text(encoding="utf-8")
-          required = ["class PremiumMapPlate", "@app.post(\"/descargar-pdf\")", "@app.post(\"/clc-descargar-pdf\")", "_technical_index_note"]
+          required = ["class PremiumMapPlate", "@app.post(\"/descargar-pdf\")", "@app.post(\"/clc-descargar-pdf\")", "_technical_index_note", "pdf_response(buffer", "make_page_chrome"]
           missing = [item for item in required if item not in source]
           if missing:
               raise SystemExit("Missing PDF report components: " + ", ".join(missing))
