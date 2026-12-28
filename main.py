@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import time
 import math
+import logging
 from datetime import datetime, timezone
 from pdf_engine import make_page_chrome, pdf_response
 
@@ -1328,6 +1329,8 @@ def descargar_mapa_png(datos: ConsultaMapa):
 def descargar_pdf_reporte(datos: DatosReportePDF):
     if not REPORTLAB_DISPONIBLE:
         raise HTTPException(status_code=500, detail="ReportLab no disponible.")
+    final_stats = {}
+    initial_stats = {}
     try:
         buffer = io.BytesIO()
         doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=38, leftMargin=38, topMargin=48, bottomMargin=45)
@@ -1351,15 +1354,15 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
         all_results = datos.resultados if isinstance(datos.resultados, dict) else {}
         final_candidate = all_results.get("final", all_results)
         initial_candidate = all_results.get("inicio", {})
-        r = final_candidate if isinstance(final_candidate, dict) else {}
-        r0 = initial_candidate if isinstance(initial_candidate, dict) else {}
+        final_stats = final_candidate if isinstance(final_candidate, dict) else {}
+        initial_stats = initial_candidate if isinstance(initial_candidate, dict) else {}
         story.append(Paragraph("RESUMEN EJECUTIVO", sub))
         try:
-            area_exec = float(r.get("area_km2")) if r.get("area_km2") is not None else None
+            area_exec = float(final_stats.get("area_km2")) if r.get("area_km2") is not None else None
         except (TypeError, ValueError):
             area_exec = None
         try:
-            delta_exec = float(r.get("val_prom")) - float(r0.get("val_prom")) if r0 and r.get("val_prom") is not None and r0.get("val_prom") is not None else None
+            delta_exec = float(r.get("val_prom")) - float(initial_stats.get("val_prom")) if r0 and r.get("val_prom") is not None and r0.get("val_prom") is not None else None
         except (TypeError, ValueError):
             delta_exec = None
         executive = (f"Se evaluó <b>{safe(datos.indice.upper())}</b> en el área delimitada para el periodo <b>{datos.anio}–{datos.anio_final or datos.anio}</b>. "
@@ -1553,7 +1556,65 @@ def descargar_pdf_reporte(datos: DatosReportePDF):
         doc.build(story, onFirstPage=page_chrome, onLaterPages=page_chrome)
         return pdf_response(buffer, f"INFORME_{datos.indice.upper()}_{datos.anio}_{datos.anio_final or datos.anio}.pdf")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logging.exception("Fallo en informe PDF completo; se intentará generar un PDF de respaldo sin mapas.")
+        try:
+            fallback_results = datos.resultados if isinstance(datos.resultados, dict) else {}
+            fallback_final = fallback_results.get("final", fallback_results)
+            fallback_initial = fallback_results.get("inicio", {})
+            fallback_final = fallback_final if isinstance(fallback_final, dict) else {}
+            fallback_initial = fallback_initial if isinstance(fallback_initial, dict) else {}
+            fallback_buffer = io.BytesIO()
+            fallback_doc = SimpleDocTemplate(fallback_buffer, pagesize=A4, rightMargin=38, leftMargin=38, topMargin=48, bottomMargin=45)
+            fallback_styles = getSampleStyleSheet()
+            fallback_title = ParagraphStyle("FallbackTitle", parent=fallback_styles["Title"], fontName="Helvetica-Bold", fontSize=17, leading=21, alignment=1, textColor=colors.HexColor("#123B35"), spaceAfter=10)
+            fallback_normal = ParagraphStyle("FallbackNormal", parent=fallback_styles["BodyText"], fontName="Helvetica", fontSize=8.5, leading=12, textColor=colors.HexColor("#334155"))
+            fallback_cell = ParagraphStyle("FallbackCell", parent=fallback_normal, fontSize=8, leading=10)
+            esc = lambda value: html.escape(str(value if value is not None else "No disponible"))[:500]
+            fallback_story = [
+                Paragraph("GEOVISOR PERÚ — INFORME CIENTÍFICO DE RESPALDO", fallback_title),
+                Paragraph("<b>Área:</b> " + esc(datos.departamento) + " / " + esc(datos.provincia) + " / " + esc(datos.distrito), fallback_normal),
+                Paragraph("<b>Índice:</b> " + esc(datos.indice).upper() + " &nbsp; <b>Periodo:</b> " + esc(datos.anio) + "–" + esc(datos.anio_final or datos.anio) + " &nbsp; <b>Sensor:</b> " + esc(datos.satelite), fallback_normal),
+                Paragraph("El generador cartográfico completo encontró un error. Se conserva este informe de respaldo con los indicadores, estadísticas y observaciones temporales recibidas; no se recalculan ni se inventan valores.", fallback_normal),
+                Spacer(1, 8),
+                Paragraph("1. Estadísticas disponibles", fallback_styles["Heading2"])
+            ]
+            stat_rows = [[Paragraph("<b>Indicador</b>", fallback_cell), Paragraph("<b>Valor</b>", fallback_cell)]]
+            for label, key in [("Área (km²)","area_km2"),("Media","val_prom"),("Mediana","val_median"),("Desviación estándar","val_std"),("Mínimo","val_min"),("Máximo","val_max"),("Píxeles válidos","pixel_count"),("Escenas utilizadas","scene_count")]:
+                value = fallback_final.get(key)
+                stat_rows.append([Paragraph(label, fallback_cell), Paragraph(esc(value), fallback_cell)])
+            if fallback_initial:
+                stat_rows.append([Paragraph("Media inicial", fallback_cell), Paragraph(esc(fallback_initial.get("val_prom")), fallback_cell)])
+            fallback_table = Table(stat_rows, colWidths=[250,250], repeatRows=1)
+            fallback_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#14532d")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f8fafc")]),("PADDING",(0,0),(-1,-1),5)]))
+            fallback_story.append(fallback_table)
+            fallback_story.append(Spacer(1, 8))
+            fallback_story.append(Paragraph("2. Indicadores ambientales y espectrales", fallback_styles["Heading2"]))
+            metric_rows = [[Paragraph("<b>Indicador</b>", fallback_cell), Paragraph("<b>Valor</b>", fallback_cell)]]
+            for group in (datos.indicadores or {}, datos.indices or {}):
+                if isinstance(group, dict):
+                    for key, value in group.items():
+                        if value is not None and not isinstance(value, (dict, list)):
+                            metric_rows.append([Paragraph(esc(key), fallback_cell), Paragraph(esc(value), fallback_cell)])
+            metric_table = Table(metric_rows, colWidths=[250,250], repeatRows=1)
+            metric_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#176B5B")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f8fafc")]),("PADDING",(0,0),(-1,-1),5)]))
+            fallback_story.append(metric_table)
+            fallback_story.append(Spacer(1, 8))
+            fallback_story.append(Paragraph("3. Serie temporal recibida", fallback_styles["Heading2"]))
+            series_rows = [[Paragraph("<b>Año</b>", fallback_cell), Paragraph("<b>Media</b>", fallback_cell)]]
+            for point in (datos.serie_temporal or []):
+                if isinstance(point, dict):
+                    series_rows.append([Paragraph(esc(point.get("anio")), fallback_cell), Paragraph(esc(point.get("media")), fallback_cell)])
+            series_table = Table(series_rows, colWidths=[150,200], repeatRows=1)
+            series_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1e3a8a")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#cbd5e1")),("PADDING",(0,0),(-1,-1),4)]))
+            fallback_story.append(series_table)
+            fallback_story.append(Spacer(1, 8))
+            fallback_story.append(Paragraph("Nota técnica: este archivo es una salida de contingencia sin mapas. Los valores proceden de las respuestas del análisis y deben interpretarse considerando sensor, resolución, cobertura válida y calidad de observación.", fallback_normal))
+            fallback_chrome = make_page_chrome("INFORME CIENTÍFICO DE RESPALDO", "Laboratorio de análisis espacial · salida de contingencia")
+            fallback_doc.build(fallback_story, onFirstPage=fallback_chrome, onLaterPages=fallback_chrome)
+            return pdf_response(fallback_buffer, f"INFORME_RESPALDO_{datos.indice.upper()}_{datos.anio}_{datos.anio_final or datos.anio}.pdf")
+        except Exception as fallback_error:
+            logging.exception("También falló el generador PDF de respaldo.")
+            raise HTTPException(status_code=500, detail="Falló la generación del informe completo y del PDF de respaldo: " + str(fallback_error))
 
 
 @app.post("/descargar-shp")
