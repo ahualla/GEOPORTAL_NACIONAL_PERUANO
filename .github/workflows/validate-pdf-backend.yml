@@ -1,7 +1,7 @@
 name: Validate PDF backend
 on:
   push:
-    branches: [main, enhancements/pdf-cartografia-profesional]
+    branches: [main, enhancements/pdf-cartografia-profesional, fix/global-pdf-generation]
   pull_request:
     branches: [main]
 jobs:
