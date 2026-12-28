@@ -5,6 +5,7 @@ píxeles sin observaciones permanecen enmascarados; no se imputan como cero.
 """
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
+from pdf_engine import make_page_chrome, pdf_response
 from pydantic import BaseModel, Field
 from typing import Dict, Any, List
 import ee
@@ -602,22 +603,7 @@ def descargar_amc_pdf(req: AMCRequest):
         body = ParagraphStyle("AMCBodyPremium", parent=styles["BodyText"], fontSize=8.2, leading=11.5, textColor=colors.HexColor("#334155"))
         small = ParagraphStyle("AMCSmallPremium", parent=body, fontSize=7.2, leading=9)
         heading = ParagraphStyle("AMCHeadingPremium", parent=styles["Heading2"], fontSize=12, leading=15, textColor=colors.HexColor("#176B5B"), spaceBefore=12, spaceAfter=6)
-        def page_chrome(canvas, document):
-            canvas.saveState()
-            width, height = A4
-            canvas.setStrokeColor(colors.HexColor("#dbe5e1"))
-            canvas.line(38, 34, width - 38, 34)
-            canvas.setFont("Helvetica", 7)
-            canvas.setFillColor(colors.HexColor("#64748b"))
-            canvas.drawString(38, 22, "GEOVISOR PERÚ · Laboratorio de análisis multicriterio")
-            canvas.drawRightString(width - 38, 22, f"Página {document.page}")
-            if document.page > 1:
-                canvas.setFont("Helvetica-Bold", 7)
-                canvas.setFillColor(colors.HexColor("#176B5B"))
-                canvas.drawString(38, height - 25, "INFORME TÉCNICO AMC · MÉTODO, RESULTADOS Y CALIDAD")
-                canvas.setStrokeColor(colors.HexColor("#dbe5e1"))
-                canvas.line(38, height - 31, width - 38, height - 31)
-            canvas.restoreState()
+        page_chrome = make_page_chrome("INFORME TÉCNICO · ANÁLISIS MULTICRITERIO ESPACIAL", "Laboratorio de análisis multicriterio")
         base = req.analisis_base or {}
         primary_meta = result.get("primary_metadata")
         objective_labels = {
@@ -725,27 +711,63 @@ def descargar_amc_pdf(req: AMCRequest):
             class_chart.add(Rect(95,y,300*pct,8,fillColor=colors.HexColor(colors_by_class[cid-1]),strokeColor=None))
             class_chart.add(String(405,y+1,f"{pct*100:.1f}%",fontSize=7,fillColor=colors.HexColor("#334155")))
         story.append(class_chart)
-        story.append(Paragraph("5. Mapa principal del índice multicriterio", heading))
-        thumb = result["score"].getThumbURL({"region": result["region"], "dimensions": 1500, "format": "png",
-            "min": 0, "max": 1, "palette": PALETTE})
-        image_response = requests.get(thumb, timeout=90)
-        image_response.raise_for_status()
-        story.append(ReportImage(io.BytesIO(image_response.content), width=500, height=280, kind="proportional"))
-        class_thumb = result["score"].multiply(5).ceil().clamp(1,5).rename("clase").getThumbURL({
-            "region": result["region"], "dimensions": 1500, "format": "png", "min": 1, "max": 5,
-            "palette": PALETTE})
-        class_response = requests.get(class_thumb, timeout=90)
-        class_response.raise_for_status()
+        story.append(Paragraph("5. Mapas del análisis multicriterio", heading))
+        # Las láminas usan el mismo membrete cartográfico del resto de informes.
+        from main import PremiumMapPlate
+        bounds_coords = result["region"].bounds().coordinates().getInfo()[0]
+        min_lon = min(point[0] for point in bounds_coords)
+        max_lon = max(point[0] for point in bounds_coords)
+        min_lat = min(point[1] for point in bounds_coords)
+        max_lat = max(point[1] for point in bounds_coords)
+        mid_lat = (min_lat + max_lat) / 2
+        width_km = max(0.01, (max_lon - min_lon) * 111.32 * math.cos(math.radians(mid_lat)))
+        scale_km = max(0.01, width_km * 0.20)
+        base_sensor = str(base.get("sensor") or "Fuentes multicriterio")
+        resolution_label = f"{req.escala} m de cálculo · fuentes de resolución mixta"
+
+        def append_amc_map(image, title_text, subtitle_text, palette, minimum=0, maximum=1, dimensions=1400):
+            try:
+                thumb_url = image.getThumbURL({
+                    "region": result["region"], "dimensions": dimensions, "format": "png",
+                    "min": minimum, "max": maximum, "palette": palette
+                })
+                image_response = requests.get(thumb_url, timeout=(10, 60))
+                image_response.raise_for_status()
+                if not image_response.content.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise RuntimeError("Earth Engine no devolvió una imagen PNG válida.")
+                story.append(PremiumMapPlate(
+                    image_response.content, title_text, req.anio, base_sensor,
+                    resolution_label, scale_km,
+                    "Fuente: " + " · ".join(SOURCES.get(key, key) for key in result["layers"]),
+                    subtitle=subtitle_text, palette=palette,
+                    value_range=f"{minimum} a {maximum}"
+                ))
+            except Exception as map_error:
+                story.append(Paragraph(
+                    "<b>" + safe(title_text) + "</b> · Mapa no disponible; se conservan las estadísticas del informe. Detalle: " + safe(map_error),
+                    small
+                ))
+
+        story.append(Paragraph("Mapa principal del índice multicriterio", body))
+        append_amc_map(
+            result["score"], "MAPA PRINCIPAL · PRIORIDAD MULTICRITERIO",
+            "Combinación lineal ponderada (WLC) · puntuación relativa 0–1",
+            PALETTE, 0, 1
+        )
+        class_image = result["score"].multiply(5).ceil().clamp(1, 5).rename("clase")
         story.append(Paragraph("Mapa de clases de prioridad (cinco intervalos)", body))
-        story.append(ReportImage(io.BytesIO(class_response.content), width=500, height=280, kind="proportional"))
-        story.append(Paragraph("6. Mapas individuales de criterios", heading))
+        append_amc_map(
+            class_image, "CLASIFICACIÓN DE PRIORIDAD · CINCO NIVELES",
+            "Intervalos iguales de puntuación · no son cuantiles ni categorías normativas",
+            PALETTE, 1, 5
+        )
+        story.append(Paragraph("Mapas individuales de criterios", body))
         for key, layer in result["layers"].items():
-            criterion_thumb = layer.getThumbURL({"region": result["region"], "dimensions": 1000, "format": "png",
-                "min": 0, "max": 1, "palette": ["#b91c1c", "#facc15", "#15803d"]})
-            criterion_response = requests.get(criterion_thumb, timeout=90)
-            criterion_response.raise_for_status()
-            story.append(Paragraph("<b>" + safe(key) + "</b> · " + safe(SOURCES.get(key, "Fuente no especificada")), small))
-            story.append(ReportImage(io.BytesIO(criterion_response.content), width=430, height=220, kind="proportional"))
+            append_amc_map(
+                layer, "CRITERIO · " + str(key).upper(),
+                SOURCES.get(key, "Fuente no especificada"),
+                ["#b91c1c", "#facc15", "#15803d"], 0, 1, 1100
+            )
         story.append(Paragraph("7. Método, fuentes y limitaciones", heading))
         story.append(Paragraph("Método: combinación lineal ponderada (WLC). Los pesos activos se normalizan a suma 1. La puntuación se clasifica en cinco intervalos iguales de 0 a 1; estas clases son rangos de puntuación, no cuantiles ni categorías oficiales. El compuesto conserva la máscara de los criterios activos: no se rellenan píxeles ausentes con cero.", body))
         for key in result["layers"]:
@@ -754,8 +776,6 @@ def descargar_amc_pdf(req: AMCRequest):
         from datetime import datetime, timezone
         story.append(Paragraph("Fecha de generación UTC: " + datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), small))
         doc.build(story, onFirstPage=page_chrome, onLaterPages=page_chrome)
-        buffer.seek(0)
-        return StreamingResponse(buffer, media_type="application/pdf",
-            headers={"Content-Disposition": "attachment; filename=GEOVISOR_PERU_AMC_" + req.objetivo + "_" + str(req.anio) + ".pdf"})
+        return pdf_response(buffer, "GEOVISOR_PERU_AMC_" + req.objetivo + "_" + str(req.anio) + ".pdf")
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
